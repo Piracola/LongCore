@@ -70,10 +70,12 @@ public static class HwWriteGate
     {
         [(byte)CPUPower.CloseState] = (0, 0, "关闭自定义功耗"),
         [(byte)CPUPower.OpenState] = (0, 0, "打开自定义功耗"),
-        [(byte)CPUPower.LongPower] = (5, 120, "SPL 长时功耗 (W)"),
-        [(byte)CPUPower.ShortPower] = (5, 150, "SPPT 短时功耗 (W)"),
-        // 温度墙上限 105 是硬件自身的保护线, 不允许软件把它顶得更高
-        [(byte)CPUPower.CpuTempWallState] = (60, 105, "CPU 温度墙 (°C)"),
+        // 范围上限与官方控制台滑条一致（2026-10-08 官方 UI 实测）:
+        // 长时 105W / 短时 120W / 温度墙 100℃
+        [(byte)CPUPower.LongPower] = (5, 105, "SPL 长时功耗 (W)"),
+        [(byte)CPUPower.ShortPower] = (5, 120, "SPPT 短时功耗 (W)"),
+        // 官方 UI 温度墙上限 100; 寄存器虽可写 105, 但 >100 撞墙即瞬时降频, 不允许越过
+        [(byte)CPUPower.CpuTempWallState] = (60, 100, "CPU 温度墙 (°C)"),
     };
 
     // ── 3. 限流: 令牌桶 ──────────────────────────────────────────────

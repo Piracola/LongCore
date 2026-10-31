@@ -54,7 +54,7 @@ const SMU_RANGES: Record<string, { min: number; max: number }> = {
   TempLimitMp1: { min: 40, max: 100 },
   TempLimitRsmu: { min: 40, max: 100 },
   PboScalar: { min: 1, max: 10 },
-  OcClk: { min: -500, max: 500 },
+  OcClk: { min: -200, max: 200 },
   OcVolt: { min: 0, max: 1550 },
   CurveOptimizerAll: { min: -30, max: 0 },
   CurveOptimizerPerCore: { min: -30, max: 0 },
@@ -63,12 +63,12 @@ const SMU_RANGES: Record<string, { min: number; max: number }> = {
   PerCoreOcClk: { min: 0, max: 255 },
 }
 
-/** CPU 功耗参数值域（与 Server CpuPowerData 的 ConfigRange 注解一致） */
+/** CPU 功耗参数值域（与 Server CpuPowerData 的 ConfigRange 注解一致；上限=官方控制台滑条 2026-10-08 实测） */
 const CPU_POWER_RANGES: Record<string, { min: number; max: number }> = {
-  CpuLongPower: { min: 5, max: 120 },
+  CpuLongPower: { min: 5, max: 105 },
   CpuShortPower: { min: 5, max: 120 },
-  CpuTempWall: { min: 40, max: 100 },
-  CpuMaxFrequency: { min: 2000, max: 6000 },
+  CpuTempWall: { min: 60, max: 100 },
+  CpuMaxFrequency: { min: 2000, max: 5400 },
 }
 export interface WriteGateDecision {
   allowed: boolean

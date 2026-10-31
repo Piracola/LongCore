@@ -25,7 +25,8 @@ public static class SmuWriteGate
         ["TempLimitMp1"] = new(40, 100, false, "温度墙 MP1 (°C)"),
         ["TempLimitRsmu"] = new(40, 100, false, "温度墙 RSMU (°C)"),
         ["PboScalar"] = new(1, 10, false, "PBO 倍率"),
-        ["OcClk"] = new(-500, 500, false, "超频核心频率偏移 (MHz)"),
+        // 官方控制台「显卡超频」上限 200MHz；SMU 的 OcClk 同口径按 ±200 收口 (2026-10-08)
+        ["OcClk"] = new(-200, 200, false, "超频核心频率偏移 (MHz)"),
         ["OcVolt"] = new(0, 1550, false, "超频核心电压 (mV)"),
         ["CurveOptimizerAll"] = new(-30, 0, false, "全核电压偏移"),
         ["CurveOptimizerPerCore"] = new(-30, 0, false, "逐核电压偏移"),

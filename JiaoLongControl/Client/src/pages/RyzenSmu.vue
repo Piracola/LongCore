@@ -90,7 +90,7 @@ const CONFIG_GROUPS: ConfigGroup[] = [
     title: '时钟与超频 Clocks & OC',
     items: [
       { label: 'PBO 倍率上限选择', key: 'PboScalar', min: 1, max: 10, unit: 'x' },
-      { label: '超频核心频率偏移', key: 'OcClk', min: -500, max: 500, step: 25, unit: 'MHz' },
+      { label: '超频核心频率偏移', key: 'OcClk', min: -200, max: 200, step: 25, unit: 'MHz' },
       { label: '超频核心电压设定', key: 'OcVolt', min: 0, max: 1550, step: 5, unit: 'mV' },
     ],
   },

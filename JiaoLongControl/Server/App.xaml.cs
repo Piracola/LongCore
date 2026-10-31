@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using Microsoft.Win32;
 using System.Windows;
 using JiaoLongControl.Server.Interop;
 using JiaoLongControl.Server.Core.Utils;
@@ -28,6 +29,16 @@ namespace JiaoLongControl.Server
         protected override void OnStartup(StartupEventArgs e)
         {
             XmlConfigurator.Configure();
+
+            // 开机段诊断: 整个启动链里只有这一条能跨"内核启动"这条线。
+            // 它记录从内核加载到本进程启动的间隔, 因此能把"Windows 自己起得慢"和"本程序起得慢"
+            // 分开: 同一台机器上后续各阶段(配置/窗口/WebView)稳定在几秒, 若这一条数值明显变大,
+            // 时间就花在登录之前, 与本程序的启动耗时无关。对照事件日志 Kernel-General 12 号事件
+            // (内核启动时刻)即可得到逐次开机的可比值。
+            bool bootArg = e.Args.Any(a => a.Equals("--boot", StringComparison.OrdinalIgnoreCase));
+            Logger.Info($"启动计时: 进程启动 | 距内核启动 {Environment.TickCount64 / 1000.0:F1}s | " +
+                        $"固件自检(上次) {ReadFirmwarePostTime()} | " +
+                        $"启动方式={(bootArg ? "开机自启(--boot)" : "手动")} | 墙钟 {DateTime.Now:HH:mm:ss.fff}");
 
             // 安装器用: "LongCore.exe --quit" 只负责让正在运行的实例优雅退出
             // (走 EcGuard 恢复 + 驱动卸载, 而不是被强杀留下半挂起的驱动), 本进程随即结束。
@@ -169,6 +180,29 @@ namespace JiaoLongControl.Server
             }
 
             _startupOk = true;
+        }
+
+        /// <summary>
+        /// 读 Windows 自己记下的固件自检耗时(bootmgr 每次开机写入那个键, 单位毫秒) ——
+        /// 任务管理器「启动应用」页那个"上次 BIOS 时间"就是它, 也正是"按下电源到出现转圈"
+        /// 那一段唯一可留证的数值。本程序在那一刻根本还没被加载, 所以排查"开机变慢"时
+        /// 先看这一项: 它在变而后面各阶段不变, 说明时间花在固件侧, 与我们的启动耗时无关。
+        /// 读不到就返回"未知", 绝不因为一条诊断信息影响启动。
+        /// </summary>
+        private static string ReadFirmwarePostTime()
+        {
+            try
+            {
+                using var power = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Control\Session Manager\Power");
+                if (power?.GetValue("FwPOSTTime") is int ms && ms > 0)
+                    return $"{ms / 1000.0:F1}s";
+            }
+            catch
+            {
+            }
+
+            return "未知";
         }
 
         /// <summary>

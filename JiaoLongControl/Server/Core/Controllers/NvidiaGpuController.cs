@@ -327,6 +327,11 @@ namespace JiaoLongControl.Server.Core.Controllers
 
         #region 超频 (NVAPI 私有接口, Afterburner 同款路径)
 
+        // 官方控制台「显卡超频」滑条上限 (2026-10-08 官方 UI 实测区间 0~200 MHz)。
+        // 核心偏移以官方 200 为封顶; 显存偏移官方 UI 未暴露, 保守同样按 200 封顶。
+        private const int OfficialCoreOffsetMaxMhz = 200;
+        private const int OfficialMemoryOffsetMaxMhz = 200;
+
         public CommandResult GetClockOffsetRange(int gpuIndex = -1)
         {
             try
@@ -386,12 +391,14 @@ namespace JiaoLongControl.Server.Core.Controllers
                 int core = coreMhz ?? current.CoreMhz;
                 int memory = memoryMhz ?? current.MemoryMhz;
 
-                // 范围读取成功时做夹取, 读取失败(全 0)则交给驱动校验
+                // 范围读取成功时做夹取, 读取失败(全 0)则交给驱动校验。
+                // 附加官方上限: 官方控制台「显卡超频」滑条最高 200MHz (2026-10-08 官方 UI 实测),
+                // 即便驱动允许更大偏移也不越过官方给本机型的安全上限。
                 var range = NvApiOverclock.GetClockOffsetRange(gpu);
                 if (range.CoreMaxMhz > range.CoreMinMhz)
-                    core = Math.Clamp(core, range.CoreMinMhz, range.CoreMaxMhz);
+                    core = Math.Clamp(core, range.CoreMinMhz, Math.Min(range.CoreMaxMhz, OfficialCoreOffsetMaxMhz));
                 if (range.MemoryMaxMhz > range.MemoryMinMhz)
-                    memory = Math.Clamp(memory, range.MemoryMinMhz, range.MemoryMaxMhz);
+                    memory = Math.Clamp(memory, range.MemoryMinMhz, Math.Min(range.MemoryMaxMhz, OfficialMemoryOffsetMaxMhz));
 
                 NvApiOverclock.SetClockOffsets(gpu, core, memory);
 
