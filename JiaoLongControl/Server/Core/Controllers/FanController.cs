@@ -23,6 +23,9 @@ public class FanController : Blding64
 
     public CommandResult SetFanSpeed(byte fanSpeed)
     {
+        // 噪音封顶启用期间本方法不会把转速压到上限: 它没有 curve 上下文, 属于"调用者自己负责"
+        // 的裸写口。现有唯一调用者是 ThermalWatchdog(那边已用 EffectiveMaxFanByte 压过),
+        // 未来把它接回任何 UI 之前, 必须先过 AutoFanControl 的封顶, 否则就是一条绕过红线的路。
         // Data 可能为 null(读取失败), 此时按"未开启强冷"处理, 不触发复位
         if (GetMaxFanSpeedSwitch().Data is bool maxSwitchOn && maxSwitchOn)
         {
@@ -59,6 +62,11 @@ public class FanController : Blding64
         if (IsInitialized)
         {
             base.RemoveFanSpeed();
+            // 撤掉手动掩码 = 把转速交还 EC。此时封顶的转速上限已经没有执行者(没人写转速了),
+            // 而温度墙还开着就会继续悄悄限性能 —— 用户点完「移除 / 交还 EC」只会觉得
+            // "怎么反而更卡了"。收回口放在这里而不是各调用点: 曲线页三步与看板「移除」
+            // 都要经过这个方法, 集中在这里才不会有漏网的入口。
+            AutoFanControl.RevokeCeilingOnHandoff();
             return new CommandResult(true, "设置成功");
         }
 

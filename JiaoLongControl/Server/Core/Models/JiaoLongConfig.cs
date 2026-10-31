@@ -87,19 +87,23 @@ public class CpuSection
 public class CpuPowerData
 {
     [ConfigComment("CPU长期功率限制 (W)")]
-    [ConfigRange(5, 120)]
+    // 上限 105 = 官方控制台「长时运行功耗墙」滑条最大值（官方 UI 实测区间 5~105）
+    [ConfigRange(5, 105)]
     public byte CpuLongPower { get; set; } = 45;
 
     [ConfigComment("CPU短期功率限制 (W)")]
-    [ConfigRange(5, 150)]
+    // 上限 120 = 官方控制台「短时运行功耗墙」滑条最大值（官方 UI 实测区间 5~120）
+    [ConfigRange(5, 120)]
     public byte CpuShortPower { get; set; } = 55;
 
     [ConfigComment("CPU温度墙 (℃)")]
-    [ConfigRange(60, 105)]
+    // 上限 100 = 官方控制台「CPU温度墙」滑条最大值（官方 UI 实测区间 60~100）;
+    // 硬件寄存器本身可写 105, 但 100 以上撞墙即瞬时 100℃ 降频, 官方不允许用户越过 100
+    [ConfigRange(60, 100)]
     public byte CpuTempWall { get; set; } = 95;
 
     [ConfigComment("CPU最大频率 (MHz)")]
-    [ConfigRange(2000, 6000)]
+    [ConfigRange(2000, 5400)]
     public uint CpuMaxFrequency { get; set; } = 5400;
 
     [ConfigComment("CPU睿频开关")]
@@ -117,7 +121,8 @@ public class GpuSection
     [ConfigComment("GPU功率限制 (W)")]
     public int PowerLimit { get; set; } = 140;
 
-    [ConfigComment("核心频率偏移 (MHz, 负值为降频)")]
+    [ConfigComment("核心频率偏移 (MHz, 负值为降频; 官方控制台「显卡超频」上限 200MHz)")]
+    [ConfigRange(-200, 200)]
     public int CoreClockOffset { get; set; }
 
     [ConfigComment("显存频率偏移 (MHz)")]
@@ -205,6 +210,53 @@ public class FanSection
     [ConfigRange(0, 2)]
     public int NoiseTolerance { get; set; } = 1;
 
+    // ── 伺服巡航律 (2026-10-08 新增, 默认关闭) ───────────────────────
+    // 与上面三件套(门槛步进律)互斥的**另一套控制律**, 结构差异不是参数差异:
+    // 旧律是"温度越门槛才写一次、一写一整步", 陡曲线段(用户曲线 82~85℃ 达 625 RPM/℃)
+    // 下 2℃ 门槛 = 一次合法跳变 ±1250 RPM, 与机器 ~0.7℃/100RPM 的散热增益构成
+    // 环路增益 ≈ 4.4 的自激回路 —— 2026-10-08 真机日志实测: 中位 46 秒周期的完整
+    // 锯齿(2600↔5800), 13.6 小时 99 个周期、401 次方向反转。
+    // 伺服律四件事(详见 AutoFanControl 伺服分支注释 + research/tools/fan_replay.py):
+    //   1) 估计器 = 中位窗去野值 + 物理斜率限幅 + 滞后补偿(稳态滞后 ~0.1℃ vs 低通 5~6℃)
+    //   2) 量化 0.5℃ 栅格带滞回 —— 平台期温度抖动不再改变目标转速
+    //   3) 命令连续计算 + 斜坡滑行(升 250 / 降 100 RPM/s), 没有阶跃
+    //   4) 死区随局部曲线斜率自适应 —— 陡坡段放宽到 ~500 RPM, 平缓段收紧 ~200
+    // 离线仿真(用户曲线, 游戏平台负载, 5 seed): 峰值温度 88.4→87.8℃, 大幅周期锯齿
+    // 消失; 听感事件数 46→118 但振幅从 ±2000 RPM 降到 ±300 RPM 且无周期性。
+    // 安全件(下限表/看门狗/EcGuard)两套律共用, 不因切律而变化。
+    [ConfigComment("风扇控制律: false=门槛步进(0.1.4 现行) true=伺服巡航(平滑跟随, 消除锯齿振荡)")]
+    public bool ServoMode { get; set; } = false;
+
+    // ── 噪音封顶 (2026-11-01) ────────────────────────────────────────
+    // 一个开关管两件事, 而且必须同生同死:
+    //   1) 转速上限 —— 控制循环所有写硬件的出口都过 ApplyCeiling, 连安全下限表
+    //      (88~95℃ 那张硬地板)与被看门狗拉满的那一次写入也一样。用户选的是"绝对封顶":
+    //      宁可让降频去压温度, 也不让风扇冲破上限把噪音顶起来。
+    //   2) 温度上限 —— 把 EC 温度墙压到 CeilingTempWallC。我们只下发一次, 到点降频与
+    //      回落恢复都由 EC 自己做, 不下动态命令。它依附于命令 23(自定义功耗子状态):
+    //      23 一关(切档 / 关闭封顶), 墙就不再是生效值。**本项目没有逐项实测过
+    //      "关 23 之后墙是失效还是退回固件原值"**, 所以实现一律按"关 23 = 墙失效"处理 ——
+    //      这个方向是安全的: 宁可认为降频已经没了, 也不要以为还有而放松转速一侧。
+    // 代价写在这里, 免得后来者以为这是免费的安静:
+    //   · 写 EC 温度墙必须先打开命令 23(自定义功耗子状态), 而 PerformanceMode.Get()
+    //     把"23 开着"报成 CustomMode —— 封顶生效期间概览页显示的是「自定义」而非三档之一。
+    //   · 用户切回三档时 EC 会关掉 23, 温度墙随之失效。此时转速上限若还生效, 就成了
+    //     "只封顶不降频"——正是最危险的形态。所以切档/关闭都必须同时收回两者:
+    //     前端 ModeStore.select 与 AutoFanControl.SetNoiseCeiling(false) 各管一条路径。
+    //   · 封顶期间过热兜底只剩温度墙与 CPU 自带的 PROCHOT(约 100℃ 强制降频, 软件绕不过),
+    //     98℃ 看门狗那一路被自己的上限压住。因此 SetNoiseCeiling 里温度墙一旦下发失败,
+    //     必须整体放弃, 绝不只启用转速上限。
+    [ConfigComment("噪音封顶: 限制风扇最高转速, 同时把 EC 温度墙压到 CeilingTempWallC 让 CPU 到点降频")]
+    public bool CeilingEnabled { get; set; } = false;
+
+    [ConfigComment("转速上限 (RPM): 噪音封顶启用后两路风扇都不超过此值")]
+    [ConfigRange(1500, 5800)]
+    public int RpmCap { get; set; } = 3500;
+
+    [ConfigComment("温度上限 (℃): 噪音封顶启用后 CPU 达到该温度由 EC 降频压温")]
+    [ConfigRange(60, 100)]
+    public int CeilingTempWallC { get; set; } = 88;
+
     // 默认曲线: 噪声与性能的折中。
     // 目标不是"最安静", 而是把温度压在 CPU 温度墙(默认 95℃)以下, 避免到墙才猛拉 ——
     // 那正是 EC 固件表的老毛病(低温区压得极低, 91℃ 后才跳变)。
@@ -212,13 +264,15 @@ public class FanSection
     // 本曲线 70℃ 起越过 2500 RPM, 90℃ 前已到 5100, 全程留出升温余量。
     public List<FanPoint> CpuFanCurve { get; set; } = new()
     {
-        // 2026-09-23 调整: 本机实测工作温度常驻 77~86℃, 原曲线在 70~85℃ 的斜率是
-        // 97~180 RPM/℃, 配合 1℃ 的温度分辨率, 每 1℃ 抖动就跨过 EC 的 100 RPM 整数格
-        // —— 用户主观感受为"噪音一直在变"。这里把该段斜率压到 60~80 RPM/℃,
-        // 并把 85℃ 从 4200 降到 3600(实测 85℃ 时并不需要那么快), 90℃ 留给急停段。
+        // 2026-10-06 调整: 本机(蛟龙16Pro 2023, 7945HX)常态工作温度 70~86℃(真机日志
+        // Y:\Tools\LongCore\logs\2026-10-06.log), 旧曲线在 70~80℃ 段只给 2600~3300 RPM
+        // 压不住实际热载, 风扇呈 2800→5500→2800 的锯齿振荡 —— 人对转速音高突变比稳定
+        // 转速更敏感。该段抬到 2800/3200/3500, 让 75℃ 附近稳在一个压得住的转速。
+        // 85/90℃ 段维持 3600/4500(该段是安全边界不是噪音源: Balanced 档 88℃ 有 4500
+        // 硬地板兜底, 98℃ 有看门狗; 功耗墙应用后机器很少再进 85+ 区), 其余不动。
         new() { temp = 60, speed = 1500 }, new() { temp = 65, speed = 1800 },
-        new() { temp = 70, speed = 2600 }, new() { temp = 75, speed = 3000 },
-        new() { temp = 80, speed = 3300 }, new() { temp = 85, speed = 3600 },
+        new() { temp = 70, speed = 2800 }, new() { temp = 75, speed = 3200 },
+        new() { temp = 80, speed = 3500 }, new() { temp = 85, speed = 3600 },
         new() { temp = 90, speed = 4500 }, new() { temp = 95, speed = 5800 },
     };
 

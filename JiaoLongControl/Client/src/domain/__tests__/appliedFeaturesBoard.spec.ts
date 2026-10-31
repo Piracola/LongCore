@@ -65,6 +65,7 @@ const RAW_DATA: Record<string, unknown> = {
       TempAttackS: 5,
       TempReleaseS: 60,
       TempHysteresisC: 5,
+      ServoMode: false,
       CpuFanCurve: [],
       GpuFanCurve: [],
     },

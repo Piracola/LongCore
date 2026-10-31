@@ -37,8 +37,28 @@ namespace JiaoLongControl.Server.Interop
         
         public void ApplyConfig(JiaoLongConfig config)
         {
+            // 空配置直接拒绝: 否则 Config 会被置 null, 之后每个读配置的地方都要防一次,
+            // 而 AutoFanControl 每秒都在读(Fan 节的封顶字段就在那条路径上)。
+            if (config is null)
+                return;
+
             lock (_configLock)
             {
+                // 噪音封顶的三个字段只由 AutoFanControl.SetNoiseCeiling 写, 前端那份 config
+                // 是它拉取时的快照。若前端在开关封顶之后又保存了别的设置(曲线 / 日志级别),
+                // 整份覆盖会把这三个字段推回旧值 —— 结果是"配置说没封顶、硬件还在封顶",
+                // 下次启动 SelfStart 还会按错误的那份恢复。以硬件侧为准, 让无关保存碰不到它们。
+                if (Config?.Fan != null && config.Fan != null)
+                {
+                    config.Fan.CeilingEnabled = Config.Fan.CeilingEnabled;
+                    config.Fan.RpmCap = Config.Fan.RpmCap;
+                    config.Fan.CeilingTempWallC = Config.Fan.CeilingTempWallC;
+                    // 封顶开着时 Fan.Enabled 必须是 true —— 上限要有执行者。前端那份快照若在
+                    // 开关封顶之后 500ms 内刚好有一次曲线自动保存, 会把 Enabled 推回旧值,
+                    // 这里按 UpdateFanCeiling 的同口径强制一次, 别指望下次开机才纠正。
+                    if (config.Fan.CeilingEnabled)
+                        config.Fan.Enabled = true;
+                }
                 Config = config;
             }
 
@@ -82,6 +102,25 @@ namespace JiaoLongControl.Server.Interop
         public void InitWebView(CoreWebView2 webView)
         {
             _webView = webView;
+        }
+
+        /// <summary>
+        /// 噪音封顶的配置写入。只给 AutoFanControl.SetNoiseCeiling 用 ——
+        /// 硬件下发与配置意图必须一次写成: 只写一半的话, 下次启动 SelfStart 会把
+        /// 一个并不存在的状态当成用户意图恢复("配置说封顶但温度墙没下发"就是灾难)。
+        /// </summary>
+        internal void UpdateFanCeiling(bool enabled, int? rpmCap = null, int? tempWallC = null)
+        {
+            lock (_configLock)
+            {
+                Config.Fan.CeilingEnabled = enabled;
+                if (rpmCap is int cap) Config.Fan.RpmCap = Math.Clamp(cap, 1500, 5800);
+                if (tempWallC is int wall) Config.Fan.CeilingTempWallC = Math.Clamp(wall, 60, 100);
+                // 上限靠曲线服务执行; 顺带把"软件接管风扇"落成 true, 否则下次启动
+                // SelfStart 不会拉起曲线服务, 上限就没人执行。
+                if (enabled) Config.Fan.Enabled = true;
+                ConfigSerializer.Save(Config);
+            }
         }
 
         public CpuController CPU { get; } = new();

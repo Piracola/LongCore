@@ -1,3 +1,4 @@
+using JiaoLongControl.Server.Core.Controllers;
 using JiaoLongControl.Server.Interop;
 
 namespace JiaoLongControl.Server.Core.Utils;
@@ -7,8 +8,31 @@ public class SelfStart
     public SelfStart()
     {
         var bridge = Bridge.Instance;
-        if (bridge.Config.App.BootAdvancedFanControlSystem) Fan();
-        if (bridge.Config.App.BootAdvancedCPUSystem) CPU();
+        // 一致性修正必须读 ceiling 之前跑: 有一条移除路径(看板「移除」)不是曲线页那份实现,
+        // 可能只把 Fan.Enabled 置 false 而留下封顶。矛盾配置会让下面 ceiling 分支把曲线
+        // 重新拉起来 —— 用户"明明交还了, 开机自己又回来"就是这么来的。
+        if (bridge.Config.Fan.CeilingEnabled && !bridge.Config.Fan.Enabled)
+            AutoFanControl.ClearStaleCeilingOnBoot();
+
+        // 噪音封顶在两处都需要额外拉起:
+        //   · 曲线服务 —— 上限是控制循环执行的, 没人在写转速就没有上限可言;
+        //   · CPU 自定义功耗子状态 —— 温度墙就住在这里面。
+        // 即使"开机自启"没勾, 只要封顶开着也得拉起, 否则用户配的封顶在重启后静默失效,
+        // 而他看到的是"设置还在"。
+        var ceiling = bridge.Config.Fan.CeilingEnabled;
+        // 封顶开启时顺序必须反过来: 先把温度墙(降频)落地, 再让曲线服务开始写转速。
+        // Fan() 一启动, 控制循环第一拍就直写转速 —— 先起风扇就有了"风扇已被压住、
+        // 降频还没到"的窗口, 与 SetNoiseCeiling 里刻意排的顺序自相矛盾。
+        if (ceiling)
+        {
+            CPU();
+            Fan();
+        }
+        else
+        {
+            if (bridge.Config.App.BootAdvancedFanControlSystem) Fan();
+            if (bridge.Config.App.BootAdvancedCPUSystem) CPU();
+        }
         if (bridge.Config.App.BootAdvancedGPUSystem) GPU();
         if (bridge.Config.App.BootSetRyzenSumCurveOptimizerAll)
             bridge.RyzenSmu.SetCurveOptimizerAll(bridge.Config.Smu.CurveOptimizerAll);
@@ -36,17 +60,33 @@ public class SelfStart
     {
         var bridge = Bridge.Instance;
         var cpu = bridge.Config.Cpu.Custom;
+        // 噪音封顶开着时, 温度墙以封顶值为准: SetNoiseCeiling 启用时写进 EC 的正是它。
+        // 开机若按 Cpu.CpuTempWall 恢复, 就会把墙悄悄抬回 95℃ —— 封顶只剩噪音、没有降频,
+        // 而界面还显示一切正常。这是本条最容易出错的地方。
+        var tempWall = bridge.Config.Fan.CeilingEnabled
+            ? bridge.Config.Fan.CeilingTempWallC
+            : cpu.CpuTempWall;
         // 必须先打开自定义功耗子状态(命令 23 = OpenState), 否则下面三个写入会被 EC 拒绝。
         // 官方 SetSP_CustomMode 把 SPL/SPPT/温度墙 的写入严格包在 if (m == OpenState) 内。
-        bridge.CPU.SetCustomMode(true);
+        var opened = bridge.CPU.SetCustomMode(true).Success;
         bridge.CPU.SetCpuLongPower(cpu.CpuLongPower);
         bridge.CPU.SetCpuShortPower(cpu.CpuShortPower);
-        bridge.CPU.SetCPUTempWall(cpu.CpuTempWall);
+        var wallOk = bridge.CPU.SetCPUTempWall((byte)tempWall).Success;
         bridge.Power.SetCPUMaxFrequency(cpu.CpuMaxFrequency);
         if (cpu.CpuTurbo)
             bridge.Power.EnableTurbo();
         else
             bridge.Power.DisableTurbo();
+
+        if (bridge.Config.Fan.CeilingEnabled)
+        {
+            // Applied 的含义是"本进程确实把温度墙下发成功了"。无条件置 true 会让前端在
+            // 温度墙其实没写进去时照样显示「生效中」—— 那正是这个字段要防的假绿。
+            var applied = opened && wallOk;
+            AutoFanControl.MarkCeilingApplied(applied);
+            if (!applied)
+                AutoFanControl.WarnCeilingNotAppliedOnBoot(tempWall, opened);
+        }
     }
 
     private void GPU()

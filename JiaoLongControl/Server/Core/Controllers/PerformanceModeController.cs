@@ -56,6 +56,9 @@ namespace JiaoLongControl.Server.Core.Controllers
                     }
 
                 case SystemPerMode.BalanceMode or SystemPerMode.PerformanceMode or SystemPerMode.QuietMode:
+                    // 命令 23 马上要被关掉, 噪音封顶的温度墙也跟着失效 —— 必须先收回转速上限,
+                    // 否则会出现"风扇被压住、降频通道已消失"的窗口(见 DropCeilingForModeSwitch)。
+                    AutoFanControl.DropCeilingForModeSwitch();
                     // 顺序即语义(2026-10-06 修): **先关自定义功耗子状态, 再写固件档位**。
                     //
                     // 日志证据(2026-10-06.log:331-335; 注意日志不记录写入载荷, "写入 8(办公)"
@@ -203,6 +206,9 @@ namespace JiaoLongControl.Server.Core.Controllers
         {
             try
             {
+                // Fn 热键这条路同样会关掉命令 23, 封顶的降频随之中断。
+                // 与 Set 同一条规则: 降频没了, 转速上限就不能留着。
+                AutoFanControl.DropCeilingForModeSwitch();
                 // 自定义功耗子状态会覆盖标准档的 SPL/SPPT 语义, 镜像到标准档时关闭它。
                 // 读失败时按 byte 读才是 255, 按枚举读会得到 0(CloseState) 而漏掉关闭。
                 var custom = MethodServices.GetValue<byte>(MethodName.CPUPower);

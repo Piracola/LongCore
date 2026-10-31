@@ -59,6 +59,13 @@ function onWebViewMessage(e: MessageEvent) {
       configStore.refresh()
       return
     }
+    // 切档会撤销噪音封顶（命令 23 一关温度墙就失效），后端主动通知。
+    // 不重新拉配置的话，曲线页卡片和 CPU 页那句「封顶接管」会一直停在旧状态 ——
+    // 用户看到「生效中」，实际转速上限和降频都已经收回去了。
+    if (type === 'noise-ceiling') {
+      configStore.refresh()
+      return
+    }
     // Fn / 固件档位变化：任意页面都要同步胶囊，不能只挂在首页
     if (type === 'mode-changed' && typeof (data as { mode?: unknown }).mode === 'number') {
       modeStore.applyHotkeyMirror((data as { mode: number }).mode)

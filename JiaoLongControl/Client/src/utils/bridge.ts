@@ -115,6 +115,17 @@ export interface SmuTelemetry {
 }
 
 /**
+ * 噪音封顶状态。Enabled 是配置意图, Applied 是本进程是否真的把 EC 温度墙下发成功 ——
+ * 两者分开显示是有必要的: "界面说开着、实际没降频"比崩溃更难查。
+ */
+export interface NoiseCeilingInfo {
+  Enabled: boolean
+  Applied: boolean
+  RpmCap: number
+  TempWallC: number
+}
+
+/**
  * WebView2 hostObjects 返回的 Promise 扩展了 toJson(),
  * 实际数据需经 JSON 反序列化 (见 call()).
  */
@@ -167,6 +178,8 @@ export interface BridgeApi {
     Start(): HostBridgePromise<void>
     Stop(): HostBridgePromise<void>
     IsRunning(): HostBridgePromise<boolean>
+    SetNoiseCeiling(enabled: boolean, rpmCap: number, tempWallC: number): HostBridgePromise<void>
+    GetNoiseCeiling(): HostBridgePromise<NoiseCeilingInfo>
   }
   NvidiaGpu: {
     GetGpuName(gpuIndex?: number): HostBridgePromise<string>
@@ -446,6 +459,10 @@ export const AutoFanControl = {
   Start: () => call(raw.AutoFan.Start()),
   Stop: () => call(raw.AutoFan.Stop()),
   IsRunning: () => call(raw.AutoFan.IsRunning()),
+  /** 噪音封顶开关: 后端在同一事务里下发温度墙 + 落盘转速上限, 失败会整体放弃 */
+  SetNoiseCeiling: (enabled: boolean, rpmCap: number, tempWallC: number) =>
+    call(raw.AutoFan.SetNoiseCeiling(enabled, rpmCap, tempWallC)),
+  GetNoiseCeiling: () => call(raw.AutoFan.GetNoiseCeiling()),
 }
 
 export const NvidiaGpu = {

@@ -55,6 +55,14 @@ export interface FanSectionType {
   TempHysteresisC: number
   /** 噪音忍耐度: 0=安静 1=均衡(出厂) 2=强冷。同时驱动曲线缩放/不灵敏带/安全下限 */
   NoiseTolerance: number
+  /** 风扇控制律: false=门槛步进(0.1.4 现行) true=伺服巡航(平滑跟随, 消除陡曲线段的锯齿振荡) */
+  ServoMode: boolean
+  /** 噪音封顶: 限制最高转速, 同时把 EC 温度墙压到 CeilingTempWallC 让 CPU 到点降频 */
+  CeilingEnabled: boolean
+  /** 转速上限 (RPM, 1500~5800): 噪音封顶启用后两路风扇都不超过此值 */
+  RpmCap: number
+  /** 温度上限 (℃, 60~100): 噪音封顶启用后 CPU 达到该温度由 EC 降频压温 */
+  CeilingTempWallC: number
   CpuFanCurve: FanPoint[]
   GpuFanCurve: FanPoint[]
 }

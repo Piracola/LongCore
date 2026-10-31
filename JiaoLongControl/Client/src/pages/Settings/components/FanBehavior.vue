@@ -73,6 +73,19 @@ function pick(
 }
 
 /**
+ * 控制律切换: 门槛步进(0.1.4 现行) ↔ 伺服巡航。
+ * 伺服律的行为差异: 不再"温度越过门槛才动一次、一动一大步", 而是持续平滑跟随
+ * —— 陡曲线段(如 82~85℃ 625 RPM/℃)不会再来回拉满再回落, 峰值温度也更低。
+ * 两条律共用同一曲线、同一安全件(下限表/看门狗), 随时可切回。
+ */
+const servoOn = computed(() => fan.value?.ServoMode ?? false)
+function pickServo(value: boolean) {
+  if (!configStore.config || configStore.config.Fan.ServoMode === value) return
+  configStore.config.Fan.ServoMode = value
+  configStore.debouncedSave()
+}
+
+/**
  * 噪音忍耐度三档。它同时移动三件事: 曲线整体缩放、不灵敏带宽度、安全下限阈值 ——
  * 只挪其中一个无效(离线重放: 单挪不灵敏带几乎不改变响度, 只改变写入次数)。
  * 档位优先于上面三个手动旋钮: 选了档位后它们随之联动, 因此这里不重复暴露数值。
@@ -95,6 +108,35 @@ function pickNoise(value: number) {
 
 <template>
   <setting-card-component
+    title="风扇控制律"
+    :description="
+      servoOn
+        ? '伺服巡航：转速平滑跟随温度，陡峭曲线段不再反复拉满再回落。适合游戏等温度平稳的场景。'
+        : '门槛步进：温度越过门槛才调整一次转速（0.1.4 出厂行为）。适合希望调整次数尽量少的场景。'
+    "
+  >
+    <template #extra>
+      <div class="seg-group">
+        <button
+          class="seg-opt px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+          :class="!servoOn ? 'seg-selected' : 'text-muted hover:text-ink'"
+          @click="pickServo(false)"
+        >
+          门槛步进
+        </button>
+        <button
+          class="seg-opt px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+          :class="servoOn ? 'seg-selected' : 'text-muted hover:text-ink'"
+          @click="pickServo(true)"
+        >
+          伺服巡航
+        </button>
+      </div>
+    </template>
+  </setting-card-component>
+
+  <setting-card-component
+    v-if="!servoOn"
     title="噪音忍耐度"
     :description="noiseHint + '。这一档会同时调整转速高低、调整频率与高温保护线。'"
   >
@@ -114,6 +156,7 @@ function pickNoise(value: number) {
   </setting-card-component>
 
   <setting-card-component
+    v-if="!servoOn"
     title="风扇跟随温度的速度"
     :description="attackHint + '。温度上升时，风扇多快开始加速。'"
   >
@@ -133,6 +176,7 @@ function pickNoise(value: number) {
   </setting-card-component>
 
   <setting-card-component
+    v-if="!servoOn"
     title="转速保持时长"
     :description="
       releaseHint + '。温度回落时，风扇在这个时长内更愿意保持当前转速，不会立刻降下来。'
@@ -154,6 +198,7 @@ function pickNoise(value: number) {
   </setting-card-component>
 
   <setting-card-component
+    v-if="!servoOn"
     title="温度不灵敏范围"
     :description="hysteresisHint + '。两个方向的门槛不同：升温更容易触发调整。'"
   >

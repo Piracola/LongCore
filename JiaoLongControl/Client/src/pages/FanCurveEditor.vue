@@ -29,6 +29,16 @@ const {
   onTabChange,
   handleServiceToggle,
   handleHandoffToEc,
+  resetToDefaults,
+  ceilingEnabled,
+  ceilingRpm,
+  ceilingTemp,
+  ceilingBusy,
+  ceilingApplied,
+  ceilingHint,
+  ceilingTempRange,
+  handleCeilingToggle,
+  applyCeilingValues,
   composite,
   safeMapX,
   safeMapY,
@@ -91,6 +101,66 @@ function formatSavedAt(value: number | null) {
           当前为固件档位，风扇由 EC 固件表管理。曲线编辑仅对「自定义」档位开放， 请先在概览页切换。
         </span>
       </div>
+      <a-card class="ceiling-card" :bordered="false">
+        <div class="ceiling-head">
+          <div class="ceiling-head-text">
+            <div class="ceiling-title">
+              噪音封顶
+              <a-tag
+                v-if="ceilingEnabled"
+                :color="ceilingApplied === false ? 'orange' : 'green'"
+                bordered
+                class="ceiling-tag"
+              >
+                {{ ceilingApplied === false ? '未确认' : '生效中' }}
+              </a-tag>
+            </div>
+            <div class="sub-info">{{ ceilingHint }}</div>
+          </div>
+          <a-switch
+            :model-value="ceilingEnabled"
+            :loading="ceilingBusy"
+            :before-change="handleCeilingToggle"
+            class="switch-accent"
+          />
+        </div>
+
+        <div class="ceiling-rows">
+          <div class="ceiling-row">
+            <span class="ceiling-label">转速上限</span>
+            <a-slider
+              v-model="ceilingRpm"
+              :min="speedRange[0]"
+              :max="speedRange[1]"
+              :step="100"
+              :disabled="ceilingBusy"
+              class="ceiling-slider"
+              @change="applyCeilingValues"
+            />
+            <span class="ceiling-value tnum">{{ ceilingRpm }} RPM</span>
+          </div>
+          <div class="ceiling-row">
+            <span class="ceiling-label">温度上限</span>
+            <a-slider
+              v-model="ceilingTemp"
+              :min="ceilingTempRange[0]"
+              :max="ceilingTempRange[1]"
+              :step="1"
+              :disabled="ceilingBusy"
+              class="ceiling-slider"
+              @change="applyCeilingValues"
+            />
+            <span class="ceiling-value tnum">{{ ceilingTemp }} °C</span>
+          </div>
+        </div>
+
+        <div class="sub-info ceiling-note">
+          开启后两路风扇都不超过上面的转速，温度由 CPU 降频守住（会掉一点帧率，这是用性能换安静）。
+          降频要占用「自定义功耗」子状态，所以生效期间概览页显示「自定义」；切到三档会关闭封顶，
+          要恢复安静请重新开启。
+        </div>
+      </a-card>
+
       <a-card class="fan-curve-card" :bordered="false" @click="closeMenu">
         <div class="header-info">
           <!-- 左侧：CPU/GPU 切换及移除设置 -->
@@ -105,6 +175,21 @@ function formatSavedAt(value: number | null) {
                 <a-radio value="CPU">CPU 曲线</a-radio>
                 <a-radio value="GPU">GPU 曲线</a-radio>
               </a-radio-group>
+              <a-popconfirm
+                content="把 CPU / GPU 两条曲线都恢复为出厂默认？当前曲线将被覆盖，服务开关不受影响。"
+                ok-text="恢复默认"
+                cancel-text="取消"
+                type="warning"
+                @ok="resetToDefaults"
+              >
+                <button
+                  class="btn-ghost btn-apply-sm"
+                  :disabled="locked"
+                  title="CPU/GPU 曲线恢复出厂值并保存（曲线服务开关不受影响）"
+                >
+                  恢复默认
+                </button>
+              </a-popconfirm>
               <button
                 class="btn-danger btn-apply-sm"
                 :disabled="locked"
@@ -373,6 +458,80 @@ function formatSavedAt(value: number | null) {
     font-size: 12px;
     font-weight: 600;
   }
+}
+
+.ceiling-card {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--hair) !important;
+  border-radius: var(--radius-lg) !important;
+
+  :deep(.arco-card-body) {
+    padding: 14px 16px;
+  }
+}
+
+.ceiling-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ceiling-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ceiling-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ceiling-tag {
+  font-size: 10px;
+}
+
+.ceiling-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.ceiling-row {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) 86px;
+  align-items: center;
+  gap: 12px;
+}
+
+.ceiling-label {
+  color: var(--weak);
+  font-size: 11px;
+}
+
+.ceiling-value {
+  color: var(--ink);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ceiling-slider {
+  min-width: 0;
+}
+
+.ceiling-note {
+  margin-top: 12px;
+  color: var(--weak);
+  font-size: 11px;
+  line-height: 1.6;
 }
 
 .fan-curve-card {

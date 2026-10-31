@@ -266,6 +266,13 @@ class ControllerConfig:
             self.fall_gate_c = max(self.rise_gate_c + 1.0, round(h * 1.6))
 
 
+# 2026-10-08 对齐真机: 0.1.4 部署版还有三样这里此前没建模的东西 ——
+#   · Descending 降速闩锁(进入降速段后每秒退一格, 不再要求每格都重新过门槛)
+#   · InSustainedExcess 偏离存活期(转速持续高出曲线 800 RPM 达 60 秒也允许进入降速段)
+#   · 安全下限的退出滞回(回落 阈值−2℃ 才解除)
+# 不补齐的话, 仿真里的"出厂"是 2026-10-06 之前的旧律, 对比数字没有意义。
+
+
 class Controller:
     def __init__(self, cfg: ControllerConfig, curve=DEFAULT_CURVE) -> None:
         self.cfg = cfg
@@ -277,6 +284,19 @@ class Controller:
         self.anchor: float = float("nan")
         self.applied: int = -1
         self.release_req: int = -1
+        self.descending = False
+        self.excess_since: int = 0
+        self.excess_unit = 8       # 与 AutoFanControl.ExcessReleaseBytes 一致
+        self.excess_ms = 60_000
+
+    def _in_sustained_excess(self, rel_target: int, now_ms: int) -> bool:
+        if self.applied - rel_target < self.excess_unit:
+            self.excess_since = 0
+            return False
+        if self.excess_since == 0:
+            self.excess_since = now_ms
+            return False
+        return now_ms - self.excess_since >= self.excess_ms
 
     def step(self, raw_temp: float, dt: float = 1.0) -> int:
         cfg = self.cfg
@@ -287,32 +307,40 @@ class Controller:
             self.applied = to_unit(curve_lookup(self.release_temp, self.curve))
             self.anchor = self.release_temp
             self.release_req = self.applied
+            self._clock = dt
             return self.applied
+        self._clock = getattr(self, "_clock", 0.0) + dt
 
         rel_target = to_unit(curve_lookup(self.release_temp, self.curve))
-        if self.release_req > rel_target:
-            self.release_req = max(rel_target, self.release_req - 1)  # 每秒最多退一格
-
         new_unit = self.applied
-        if cfg.absolute_band:
-            ref = inverse_curve(self.applied * RPM_PER_UNIT, self.curve)
-        else:
-            ref = self.anchor
-        rise = (self.attack_temp - ref) >= cfg.rise_gate_c
-        fall = (ref - self.release_temp) >= cfg.fall_gate_c
 
-        if rise:
+        if self.attack_temp - self.anchor >= cfg.rise_gate_c:
+            # 升速: 目标取快跟踪值, 且不低于当前(只升不降)
             target = max(to_unit(curve_lookup(self.attack_temp, self.curve)), self.applied)
             if cfg.max_ramp_up_unit is not None:
                 target = min(target, self.applied + cfg.max_ramp_up_unit)
             new_unit = max(target, self.applied)
-        elif fall and self.release_req < self.applied:
-            new_unit = max(self.release_req, MIN_UNIT)
+            self.descending = False
+        else:
+            # 降速段入口两条判据: 温度域不灵敏带 / 偏离存活期
+            if (self.anchor - self.release_temp >= cfg.fall_gate_c
+                    or self._in_sustained_excess(rel_target, int(self._clock * 1000))):
+                self.descending = True
+            if self.descending:
+                frm = min(self.release_req, self.applied)
+                self.release_req = max(rel_target, max(frm - 1, MIN_UNIT))
+                if self.release_req < self.applied:
+                    new_unit = self.release_req
 
-        # 安全下限表：绕过不灵敏带。这一条不能有任何"再等等"的余地。
+        # 安全下限表: 进入(越过阈值取最高档) + 保持(回落阈值−2℃ 才解除)
+        floor = 0
         for floor_temp, floor_unit in cfg.safety_floor:
-            if self.attack_temp >= floor_temp and new_unit < floor_unit:
-                new_unit = floor_unit
+            if self.attack_temp >= floor_temp and floor_unit > floor:
+                floor = floor_unit
+            if floor_unit <= self.applied and self.attack_temp >= floor_temp - 2.0 and floor_unit > floor:
+                floor = floor_unit
+        if floor > new_unit:
+            new_unit = min(floor, MAX_UNIT)
 
         if new_unit != self.applied:
             self.applied = new_unit
@@ -321,6 +349,109 @@ class Controller:
         else:
             self.release_req = self.applied  # 挂起期间不允许累积目标差
         return self.applied
+
+
+# ════════════════════════════════════════════════════════════════════
+# 6b. 棘轮步进律（2026-10-09 定稿; 伺服滑行方案被机主否决: "小幅平滑跟随比
+#     大幅度波动还烦人" —— 连续变调本身就是噪音, 不管幅度多小）。
+#     目标不是"平滑跟随", 是"干净利落的档位": 转速以 StepUnits 一档跳动,
+#     跳完立刻停住, 平台期零写入。三件事:
+#       估计器  = 中位窗(5)去野值 + 双向斜率限幅 + 滞后补偿(同前, 复用)
+#       升速    = 估计值越过「当前转速反查出的等效温度 + up_c」→ 上跳一档。
+#                 等效温度锚 = inverse_curve(当前转速): 无论曲线多陡,
+#                 "再升一档"的触发条件在温度轴上等宽, 陡段不再自激。
+#       降速    = 双闸: 等效温度低于锚 − down_c **且** 斜率 EMA < fall_slope_ema
+#                 (真实降温趋势, 不是平台抖动) → 下跳一档。任一不满足则不动。
+#                 游戏内小波动永远过不了趋势闸 → 风扇停住。
+#     跳变本身是干净的档位切换(500 RPM 一档, 两秒内完成音高过渡),
+#     而不是旧律的 2600↔5800 极限环。
+# ════════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class RatchetConfig:
+    name: str
+    k: int = 5                  # 中位窗帧数
+    slew: float = 2.5           # ℃/s 估计器双向限幅
+    step_units: int = 5         # 一档 = 500 RPM
+    up_c: float = 1.5           # 升档触发: 估计值超过等效温度锚多少 ℃
+    down_c: float = 2.5         # 降档触发: 等效温度锚低于估计值多少 ℃
+    fall_slope_ema: float = 0.06  # 趋势闸: 30s 斜率 EMA 低于此值(℃/s)才算真降温
+    safety_floor: Sequence[tuple[float, int]] = field(default_factory=tuple)
+    floor_release_c: float = 2.0
+
+    def __post_init__(self) -> None:
+        self.safety_floor = tuple(self.safety_floor)
+
+
+class RatchetController:
+    """档位在 step_units 栅格上运动; 触发温度用 inverse_curve(当前档位转速) 锚定。"""
+
+    def __init__(self, cfg: RatchetConfig, curve=DEFAULT_CURVE) -> None:
+        self.cfg = cfg
+        self.curve = curve
+        self.win: list[float] = []
+        self.v: float | None = None
+        self.slope = 0.0
+        self.slope_ema = 0.0        # 慢 EMA, 趋势闸用 (~30s)
+        self.applied = -1           # 当前档位(格数, 已在 step 栅格上)
+
+    def _quantize(self, unit: int) -> int:
+        """把任意格数贴到 step 栅格上(向上取整, 偏安全)。"""
+        s = self.cfg.step_units
+        q = ((unit + s - 1) // s) * s
+        return max(MIN_UNIT, min(MAX_UNIT, q))
+
+    def step(self, raw: float, dt: float = 1.0) -> int:
+        c = self.cfg
+        self.win.append(raw)
+        if len(self.win) > c.k:
+            self.win.pop(0)
+        m = statistics.median(self.win) if len(self.win) == c.k else raw
+
+        if self.v is None:
+            self.v, self.slope = m, 0.0
+        else:
+            st = max(-c.slew * dt, min(c.slew * dt, m - self.v))
+            self.v += st
+            self.slope = 0.9 * self.slope + 0.1 * (st / dt)
+        est = self.v + self.slope * ((c.k - 1) / 2.0) * dt
+        # 趋势闸: 慢 EMA(时间常数 ~30s), 平台期的正负抖动被抹平, 只留真实趋势
+        self.slope_ema += (1.0 - math.exp(-dt / 30.0)) * (self.slope - self.slope_ema)
+
+        # 冷启动: 贴栅格落曲线值
+        if self.applied < 0:
+            self.applied = self._quantize(to_unit(curve_lookup(est, self.curve)))
+            return self.applied
+
+        # 等效温度锚: 当前档位转速对应的曲线温度。
+        # 升降档的触发条件都以它为基准 —— 曲线陡段与缓段在温度轴上等宽。
+        anchor = inverse_curve(self.applied * RPM_PER_UNIT, self.curve)
+
+        new = self.applied
+        if est >= anchor + c.up_c:
+            new = min(MAX_UNIT, self.applied + c.step_units)
+        elif (anchor - est >= c.down_c) and (self.slope_ema < c.fall_slope_ema):
+            new = max(MIN_UNIT, self.applied - c.step_units)
+
+        # 安全下限(与旧律同一张表)
+        floor = 0
+        for tc, u in c.safety_floor:
+            if est >= tc and u > floor:
+                floor = u
+            if u <= self.applied and est >= tc - c.floor_release_c and u > floor:
+                floor = u
+        if floor > new:
+            new = min(floor, MAX_UNIT)
+
+        self.applied = new
+        return self.applied
+
+
+def make_controller(cfg, curve=DEFAULT_CURVE):
+    if isinstance(cfg, RatchetConfig):
+        return RatchetController(cfg, curve=curve)
+    return Controller(cfg, curve=curve)
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -369,7 +500,7 @@ def run(cfg: ControllerConfig, *, duration: int = 2700, seed: int = 1,
     rng = random.Random(seed)
     sensor = TempSensor(seed + 7)
     model = ThermalModel(c_die=c_die)
-    ctrl = Controller(cfg, curve=curve)
+    ctrl = make_controller(cfg, curve=curve)
     sc = Score()
     last_dir = 0
     loud_sum = 0.0
@@ -426,6 +557,12 @@ def run(cfg: ControllerConfig, *, duration: int = 2700, seed: int = 1,
 
 FLOOR_TABLE = ((88.0, 45), (91.0, 50), (94.0, 56))
 
+# 用户实际曲线(config.yaml 2026-10-08): 82-85℃ 段斜率 ~625 RPM/℃, 是锯齿振荡的放大器。
+USER_CURVE: list[tuple[float, float]] = [
+    (60, 1500), (65, 1800), (71, 2293), (82, 2325),
+    (85, 4200), (90, 5100), (95, 5800),
+]
+
 PRESETS: list[ControllerConfig] = [
     ControllerConfig(
         name="A 当前出厂 0.1.4",
@@ -469,6 +606,17 @@ PRESETS: list[ControllerConfig] = [
     ),
 ]
 
+# 棘轮步进律预设(2026-10-09): 干净档位 + 平台期零写入。
+# 机主否决了伺服滑行("小幅平滑跟随比大幅波动还烦人"), 本律是它的反面:
+# 变化次数最少化, 每次变化都是干脆的一档。
+RATCHET_PRESETS: list[RatchetConfig] = [
+    RatchetConfig(name="R1 棘轮步进(500RPM/档)", safety_floor=FLOOR_TABLE),
+    RatchetConfig(name="R2 棘轮(300RPM/档,更贴曲线)", step_units=3, up_c=1.0,
+                  down_c=2.0, safety_floor=FLOOR_TABLE),
+    RatchetConfig(name="R3 棘轮(700RPM/档,更少动作)", step_units=7, up_c=2.0,
+                  down_c=3.0, safety_floor=FLOOR_TABLE),
+]
+
 
 def print_score(name: str, agg: dict[str, float]) -> None:
     print(f"{name:<34}{agg['writes']:>5.0f}{agg['reversals']:>5.0f}"
@@ -486,6 +634,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="风扇控制律离线仿真/回放")
     ap.add_argument("--sweep", action="store_true", help="参数网格扫描")
     ap.add_argument("--csv", metavar="LOG", help="真机日志回放（AutoFanControl INFO 行）")
+    ap.add_argument("--user-curve", action="store_true",
+                    help="回放时用 USER_CURVE(config.yaml 实际曲线)而非默认曲线")
     ap.add_argument("--model", action="store_true", help="打印热模型率定点")
     ap.add_argument("--duration", type=int, default=2700)
     ap.add_argument("--seeds", type=int, default=5)
@@ -498,13 +648,14 @@ def main() -> int:
         return 0
 
     if args.csv:
-        return replay_log(args.csv)
+        return replay_log(args.csv, curve=USER_CURVE if args.user_curve else DEFAULT_CURVE)
 
     if args.sweep:
         return sweep(args.seeds, args.duration)
 
     print(HEADER)
-    for cfg in PRESETS:
+    all_presets: list = list(PRESETS) + list(RATCHET_PRESETS)
+    for cfg in all_presets:
         aggs: dict[str, list[float]] = {}
         for s in range(1, args.seeds + 1):
             sc, _ = run(cfg, duration=args.duration, seed=s * 991)
@@ -560,22 +711,24 @@ def sweep(seeds: int, duration: int) -> int:
 
 # ── 真机日志回放 ────────────────────────────────────────────────
 
-LOG_RE = re.compile(r"(CPU|GPU) Temp:s*([0-9.]+).*?Applied:s*([0-9]+)s*RPM")
+LOG_RE = re.compile(r"(CPU|GPU) Temp:\s*([0-9.]+).*?Applied:\s*([0-9]+)\s*RPM")
 
 
-def replay_log(path: str) -> int:
+def replay_log(path: str, curve=DEFAULT_CURVE) -> int:
     """用真机日志跑一遍，验证仿真给出的排序是否与硬件一致。
 
     注意：这是**开环**回放 —— 温度被当作与转速无关的外部输入。
     真实闭环里"风扇慢 → 温度升高 → 触发下一次升速"是自纠正的，
     所以重放能证明写入次数下降，但绝对温度会略偏乐观（见 KNOWN_ISSUES 21）。
+    用 --user-curve 贴合实际部署(config.yaml)的曲线, 否则"偏离存活期"等
+    转速域判据的触发条件完全不同, 回放数字没有代表性。
     """
     temps: list[float] = []
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 m = LOG_RE.search(line)
-                if m:
+                if m and m.group(1) == "CPU":
                     temps.append(float(m.group(2)))
     except OSError as e:
         print(f"读取失败: {e}", file=sys.stderr)
@@ -588,8 +741,9 @@ def replay_log(path: str) -> int:
     print(f"样本 {len(temps)} 行   温度 {min(temps):.1f}~{max(temps):.1f}℃   "
           f"|dT| 均值 {statistics.fmean(d):.2f} 最大 {max(d):.2f} ℃/s")
     print(HEADER)
-    for cfg in PRESETS:
-        ctrl = Controller(cfg)
+    all_presets: list = list(PRESETS) + list(RATCHET_PRESETS)
+    for cfg in all_presets:
+        ctrl = make_controller(cfg, curve=curve)
         sc = Score()
         last_dir, prev = 0, None
         for t in temps:
@@ -603,7 +757,7 @@ def replay_log(path: str) -> int:
                 last_dir = dd
                 sc.writes += 1
                 sc.change_annoyance += change_penalty(old * RPM_PER_UNIT, unit * RPM_PER_UNIT)
-            deficit = to_unit(curve_lookup(t)) * RPM_PER_UNIT - unit * RPM_PER_UNIT
+            deficit = to_unit(curve_lookup(t, curve)) * RPM_PER_UNIT - unit * RPM_PER_UNIT
             if deficit > 0:
                 sc.max_deficit = max(sc.max_deficit, deficit)
             if t >= 88 and t >= 90 and unit * RPM_PER_UNIT < 4500:

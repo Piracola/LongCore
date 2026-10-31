@@ -35,6 +35,28 @@ public static class ThermalWatchdog
     /// <summary>强制风速(寄存器单位 100 RPM)。58 = 5800 RPM, 与官方 fastestMode 上限一致。</summary>
     private const byte MaxFanByte = 58;
 
+    /// <summary>转速下限(寄存器单位)。0 会让风扇停转并绕开 EC 温控, 驱动护栏也拒绝。</summary>
+    private const byte MinFanByte = 15;
+
+    /// <summary>
+    /// 本拍实际能写到的最大风速。噪音封顶启用时被压到用户设的上限 —— 这是"绝对封顶"
+    /// 的直接后果: 温度过了 98℃ 也不再拉满, 兜底只剩 EC 温度墙与 CPU 自带的 PROCHOT。
+    /// 调用方必须把"被限制"这件事记进日志, 否则事后看日志只会以为看门狗没生效。
+    /// </summary>
+    private static byte EffectiveMaxFanByte(out int rpm)
+    {
+        rpm = MaxFanByte * 100;
+        var fan = Bridge.Instance.Config?.Fan;
+        if (fan is not { CeilingEnabled: true })
+            return MaxFanByte;
+
+        // 向下取整, 与 AutoFanControl.CeilingCapByte 同口径: 3550 不能被凑成 3600 写下去。
+        var cap = (byte)Math.Clamp(
+            (int)Math.Floor(fan.RpmCap / 100.0), (int)MinFanByte, (int)MaxFanByte);
+        rpm = cap * 100;
+        return Math.Min(MaxFanByte, cap);
+    }
+
     /// <summary>看门狗当前是否已接管风扇。</summary>
     public static bool IsEngaged
     {
@@ -152,7 +174,8 @@ public static class ThermalWatchdog
                 return;
             }
 
-            var res = fan.SetFanSpeed(MaxFanByte);
+            var target = EffectiveMaxFanByte(out var targetRpm);
+            var res = fan.SetFanSpeed(target);
             if (!res.Success)
             {
                 Logger.Error($"过温看门狗强制最大风速失败: {res.Message} (原因: {reason})");
@@ -161,7 +184,19 @@ public static class ThermalWatchdog
 
             lock (Lock) _engaged = true;
 
-            Logger.Warn($"过温看门狗已介入: {reason} → 强制 {MaxFanByte * 100} RPM(手动模式, 已由 EcGuard 接管心跳)");
+            if (target < MaxFanByte)
+            {
+                // 封顶期间看门狗被自己的上限压住: 温度已经过了 98℃ 却拉不到 5800,
+                // 说明 EC 温度墙没压住。这是必须能在日志第一眼看到的事件。
+                Logger.Error(
+                    $"过温看门狗已介入但被噪音封顶限制: {reason} → 只能给 {targetRpm} RPM" +
+                    $"(上限 {targetRpm} RPM < 5800)。过热兜底只剩 EC 温度墙与 PROCHOT —— " +
+                    "请检查温度上限是否设得过低, 或降频是否未生效");
+            }
+            else
+            {
+                Logger.Warn($"过温看门狗已介入: {reason} → 强制 {targetRpm} RPM(手动模式, 已由 EcGuard 接管心跳)");
+            }
             Bridge.Instance.NotifyWeb("{\"type\":\"thermal-watchdog\",\"engaged\":true}");
         }
         catch (Exception ex)

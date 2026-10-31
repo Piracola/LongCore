@@ -61,6 +61,11 @@ const activeProfile = computed<CpuPowerDataType>(
   () => CPUData.value?.Custom ?? { ...CPU_CUSTOM_DEFAULTS },
 )
 
+// 噪音封顶生效期间, 下发给 EC 的温度墙由封顶值接管(buildCpuPowerRun 里覆盖),
+// 这里必须把这件事显示出来 —— 否则用户看到滑条 95℃、实际跑 88℃, 只会以为设置坏了。
+const ceilingActive = computed(() => configStore.config?.Fan?.CeilingEnabled ?? false)
+const ceilingTempValue = computed(() => configStore.config?.Fan?.CeilingTempWallC ?? 88)
+
 const trackedProfileFields = [
   'CpuLongPower',
   'CpuShortPower',
@@ -272,7 +277,7 @@ async function handleReset() {
                   v-model="activeProfile.CpuLongPower"
                   :disabled="loading"
                   :min="30"
-                  :max="120"
+                  :max="105"
                   class="w-full"
                   @change="userTouched = true"
                 />
@@ -294,7 +299,7 @@ async function handleReset() {
                   v-model="activeProfile.CpuShortPower"
                   :disabled="loading"
                   :min="30"
-                  :max="150"
+                  :max="120"
                   class="w-full"
                   @change="userTouched = true"
                 />
@@ -326,11 +331,15 @@ async function handleReset() {
               <!-- CPU 温度。-->
               <div class="space-y-2">
                 <div class="flex justify-between items-center text-xs">
-                  <span class="text-gray-300 flex items-center gap-1"
-                    >CPU 温度墙
+                  <span class="text-gray-300 flex items-center gap-1">
+                    CPU 温度墙
                     <InfoHint
                       text="触发降频前的最高核心温度。撞墙即降频；应用内看门狗在 98℃/10s 会强制风扇拉满，早于温度墙动作。"
-                  /></span>
+                    />
+                    <span v-if="ceilingActive" class="text-[10px] text-gray-400">
+                      （噪音封顶接管，实际 {{ ceilingTempValue }} °C）
+                    </span>
+                  </span>
                   <span class="text-accent font-medium tnum"
                     >{{ activeProfile.CpuTempWall }} °C</span
                   >
@@ -339,7 +348,7 @@ async function handleReset() {
                   v-model="activeProfile.CpuTempWall"
                   :disabled="loading"
                   :min="60"
-                  :max="105"
+                  :max="100"
                   class="w-full"
                   @change="userTouched = true"
                 />

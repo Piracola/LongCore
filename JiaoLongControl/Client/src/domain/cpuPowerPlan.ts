@@ -24,10 +24,15 @@ export function buildCpuPowerRun(
   coValue: number,
 ): CompositeRunOptions {
   const configStore = useConfigStore()
+  // 噪音封顶生效期间温度墙由封顶接管。不覆盖的话, 用户在概览页点「自定义」会把墙
+  // 抬回 CPU 页那套(CpuTempWall, 出厂 95℃) —— 封顶只剩噪音、没有降频, 而界面
+  // 还显示"生效中"。判定口径与后端 AutoFanControl.SetNoiseCeiling / SelfStart.CPU 一致。
+  const fan = configStore.config?.Fan
+  const tempWall = fan?.CeilingEnabled ? fan.CeilingTempWallC : profile.CpuTempWall
   return {
     source,
     transport: 'wmi',
-    requestedValue: `${profile.CpuLongPower}W / ${profile.CpuShortPower}W / ${profile.CpuTempWall}°C / ${profile.CpuMaxFrequency}MHz / turbo=${profile.CpuTurbo}`,
+    requestedValue: `${profile.CpuLongPower}W / ${profile.CpuShortPower}W / ${tempWall}°C / ${profile.CpuMaxFrequency}MHz / turbo=${profile.CpuTurbo}`,
     reversible: 'b',
     // B 级可逆性：只能重新应用另一组值，不得宣称回滚
     compensation: '如需改回，请重新调整参数后再次应用',
@@ -40,15 +45,15 @@ export function buildCpuPowerRun(
         run: () => CPU.SetCustomMode(true),
       },
       {
-        label: `温度墙 ${profile.CpuTempWall}°C`,
+        label: `温度墙 ${tempWall}°C`,
         transport: 'wmi' as const,
-        requestedValue: profile.CpuTempWall,
+        requestedValue: tempWall,
         run: async () => {
-          const gate = writeGate.cpuPower('CpuTempWall', Number(profile.CpuTempWall))
+          const gate = writeGate.cpuPower('CpuTempWall', Number(tempWall))
           if (!gate.allowed) {
             return { accepted: false, message: gate.reason ?? '值被写入闸门拒绝' }
           }
-          return CPU.SetCPUTempWall(profile.CpuTempWall)
+          return CPU.SetCPUTempWall(tempWall)
         },
       },
       {

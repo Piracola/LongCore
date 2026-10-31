@@ -23,20 +23,21 @@ export function useFanCurveEditor() {
   const composite = useCompositeWrite()
 
   const activeTab = ref<'CPU' | 'GPU'>('CPU')
-  // 占位默认值, 挂载后会立刻被 config.Fan.*FanCurve 覆盖。
-  // 数值与后端 JiaoLongConfig.FanSection 的出厂曲线保持一致, 避免"打开页面先跳一下"。
-  const cpuPoints = ref<FanCurvePoint[]>([
+  // 出厂默认曲线（与后端 JiaoLongConfig.FanSection 保持一致）。
+  // 两处用途: ① 挂载前的占位值(避免"打开页面先跳一下"); ②「恢复默认」按钮的目标值。
+  // 数值改动必须同步 JiaoLongConfig.FanSection —— AGENTS.md 风扇控制边界红线。
+  const DEFAULT_CPU_CURVE: FanCurvePoint[] = [
     { temp: 60, speed: 1500 },
     { temp: 65, speed: 1800 },
-    { temp: 70, speed: 2600 },
-    { temp: 75, speed: 3000 },
-    { temp: 80, speed: 3300 },
+    { temp: 70, speed: 2800 },
+    { temp: 75, speed: 3200 },
+    { temp: 80, speed: 3500 },
     { temp: 85, speed: 3600 },
     { temp: 90, speed: 4500 },
     { temp: 95, speed: 5800 },
-  ])
+  ]
 
-  const gpuPoints = ref<FanCurvePoint[]>([
+  const DEFAULT_GPU_CURVE: FanCurvePoint[] = [
     { temp: 60, speed: 1500 },
     { temp: 65, speed: 2000 },
     { temp: 70, speed: 2800 },
@@ -44,7 +45,10 @@ export function useFanCurveEditor() {
     { temp: 80, speed: 3600 },
     { temp: 84, speed: 5000 },
     { temp: 87, speed: 5800 },
-  ])
+  ]
+
+  const cpuPoints = ref<FanCurvePoint[]>(DEFAULT_CPU_CURVE.map((p) => ({ ...p })))
+  const gpuPoints = ref<FanCurvePoint[]>(DEFAULT_GPU_CURVE.map((p) => ({ ...p })))
   const currentPoints = computed(() =>
     activeTab.value === 'CPU' ? cpuPoints.value : gpuPoints.value,
   )
@@ -186,6 +190,23 @@ export function useFanCurveEditor() {
     { deep: true },
   )
 
+  /**
+   * 「恢复默认」—— 曲线页所辖设置的出厂值复位。
+   *
+   * 边界（AGENTS.md 风扇控制边界）:
+   * - 只复位 CPU/GPU 两条曲线。Fan.Enabled 绝不碰: 关掉它会停曲线服务交还 EC,
+   *   那是「交还 EC 固件温控」按钮的职责, 不是恢复默认的副作用。
+   * - 时间常数/合并开关/噪音档位不属本页(它们在设置页 FanBehavior), 不动。
+   * - 走既有 autoSave 存盘路径; FanConfigFingerprint 保证存盘后当拍生效, 无需重启。
+   * - 恢复的是"出厂曲线", 不必等保存结果才更新图面 —— 深度 watch 会触发自动保存,
+   *   保存失败时 saveState 会亮「保存失败」, 用户能看到。
+   */
+  const resetToDefaults = () => {
+    cpuPoints.value = DEFAULT_CPU_CURVE.map((p) => ({ ...p }))
+    gpuPoints.value = DEFAULT_GPU_CURVE.map((p) => ({ ...p }))
+    Message.info('两条曲线已恢复出厂默认，正在保存')
+  }
+
   function safeMapX(val: number): number {
     if (isNaN(val) || width.value <= 0) return 0
     const result = mapX(val)
@@ -267,6 +288,7 @@ export function useFanCurveEditor() {
     }
 
     await checkServiceStatus()
+    await refreshCeilingState()
     try {
       if (!configStore.config) {
         await configStore.fetchConfig()
@@ -486,6 +508,23 @@ export function useFanCurveEditor() {
             return { accepted: res?.Success === true, message: res?.Message ?? '配置保存失败' }
           },
         },
+        {
+          // 放在三步之后: 封顶启用时 Fan.Enabled 一定是 true(后端 UpdateFanCeiling 写的)。
+          // 漏掉这一步, 交还完就会留下"Fan.Enabled=false 但 CeilingEnabled=true"的矛盾配置,
+          // 下次开机 SelfStart 会按封顶把曲线重新拉起来 —— 用户以为交还了, 实际又被接管。
+          label: '关闭噪音封顶（降频与转速上限一起收回）',
+          transport: 'wmi',
+          requestedValue: false,
+          skippable: () => !ceilingEnabled.value,
+          run: async () => {
+            const res = await AutoFanControl.SetNoiseCeiling(
+              false,
+              ceilingRpm.value,
+              ceilingTemp.value,
+            )
+            return { accepted: res.Success === true, message: res.Message }
+          },
+        },
       ],
     })
 
@@ -522,6 +561,124 @@ export function useFanCurveEditor() {
       reversible: 'c',
     })
     return ok
+  }
+
+  // ── 噪音封顶 ────────────────────────────────────────────────────────
+  // 界面只表达"要多少", 下发顺序与成败判定全在后端 AutoFanControl.SetNoiseCeiling:
+  // 温度墙(降频)必须先落地, 成功了才允许转速上限生效 —— 反过来会留下一个
+  // "风扇被压住、降频还没生效"的窗口, 那正是这个功能最危险的形态。
+  // 前端在这里只负责调用与显示, 不自己拼步骤, 也不自己写配置:
+  // 封顶的三个字段由后端落盘, 前端写完必重新拉取(configStore.fetchConfig)。
+  const ceilingEnabled = computed(() => configStore.config?.Fan?.CeilingEnabled ?? false)
+  const ceilingRpm = ref(3500)
+  const ceilingTemp = ref(88)
+  const ceilingBusy = ref(false)
+  /** 本进程是否真的把 EC 温度墙下发成功; null = 还没读到 */
+  const ceilingApplied = ref<boolean | null>(null)
+  /** 温度上限可调范围: 与后端 FanSection.CeilingTempWallC 的 ConfigRange + 写入闸门同口径 */
+  const ceilingTempRange: [number, number] = [60, 100]
+
+  watch(
+    () => configStore.config?.Fan,
+    (fan) => {
+      if (!fan) return
+      ceilingRpm.value = fan.RpmCap
+      ceilingTemp.value = fan.CeilingTempWallC
+    },
+    { immediate: true },
+  )
+
+  const refreshCeilingState = async () => {
+    try {
+      const res = await AutoFanControl.GetNoiseCeiling()
+      ceilingApplied.value = res.Success ? !!res.Data?.Applied : null
+    } catch {
+      ceilingApplied.value = null
+    }
+  }
+
+  /**
+   * 状态提示。三种情况必须分得开, 混成一句"已开启"就是在骗人:
+   * 没启用 / 启用了但温度墙没确认下发(降频可能没生效) / 正常生效。
+   */
+  const ceilingHint = computed(() => {
+    if (!ceilingEnabled.value) return '开启后风扇最高只到设定转速；温度的上限交给 CPU 降频去守'
+    if (ceilingApplied.value === false)
+      return '已开启，但本进程未确认温度墙下发成功 —— 降频可能没生效，请查看日志'
+    // null = 还没读到。不能落到下面那句事实断言上（v4 §7：读不到必须显式标注）。
+    if (ceilingApplied.value === null) return '已开启，但还没读到硬件侧状态 —— 降频是否生效未知'
+    return `转速 ≤ ${ceilingRpm.value} RPM，CPU 到 ${ceilingTemp.value}℃ 自动降频`
+  })
+
+  async function handleCeilingToggle(newValue: string | number | boolean): Promise<boolean> {
+    const enable = !!newValue
+    ceilingBusy.value = true
+    try {
+      const res = await AutoFanControl.SetNoiseCeiling(enable, ceilingRpm.value, ceilingTemp.value)
+      if (!res.Success) throw new Error(res.Message || '噪音封顶操作失败')
+      // 后端会顺手改写 Fan.Enabled / 三个封顶字段 —— 不重新拉取的话, 下一次
+      // saveConfig(曲线自动保存、设置页保存)会把旧值推回去。
+      await configStore.fetchConfig()
+      await fanStore.refreshCurveService()
+      await refreshCeilingState()
+      Message.success(res.Message)
+      activity.record({
+        source: 'user',
+        intent: enable ? '启用噪音封顶' : '关闭噪音封顶',
+        requestedValue: enable,
+        outcome: 'applied',
+        reversible: 'b',
+      })
+      return true
+    } catch (error) {
+      Message.error(error instanceof Error ? error.message : '噪音封顶操作失败')
+      // 后端可能已经把配置改了一半(关闭时: 转速上限已撤、功耗态没关掉)，重新拉一次，
+      // 别让卡片停在"还是开着"的旧状态上 —— 那正是让人分不清到底生效了没有的来源。
+      await configStore.fetchConfig().catch(() => undefined)
+      await refreshCeilingState()
+      activity.record({
+        source: 'user',
+        intent: enable ? '启用噪音封顶' : '关闭噪音封顶',
+        requestedValue: enable,
+        outcome: 'failed',
+        reversible: 'b',
+      })
+      return false
+    } finally {
+      ceilingBusy.value = false
+    }
+  }
+
+  /**
+   * 滑块松手时把新值下发给硬件。未启用时只停在界面上, 等用户点开关才真正下发 ——
+   * 没有"只改数字就悄悄开始封顶"这种暗行为。
+   */
+  async function applyCeilingValues(): Promise<void> {
+    if (!ceilingEnabled.value) return
+    const fan = configStore.config?.Fan
+    if (fan && fan.RpmCap === ceilingRpm.value && fan.CeilingTempWallC === ceilingTemp.value) return
+
+    ceilingBusy.value = true
+    try {
+      const res = await AutoFanControl.SetNoiseCeiling(true, ceilingRpm.value, ceilingTemp.value)
+      if (!res.Success) throw new Error(res.Message || '应用封顶参数失败')
+      await configStore.fetchConfig()
+      await refreshCeilingState()
+      Message.success('封顶参数已应用')
+      activity.record({
+        source: 'user',
+        intent: '调整噪音封顶参数',
+        requestedValue: `${ceilingRpm.value} RPM / ${ceilingTemp.value}℃`,
+        outcome: 'applied',
+        reversible: 'b',
+      })
+    } catch (error) {
+      Message.error(error instanceof Error ? error.message : '应用封顶参数失败')
+      // 回到后端真实值: 停在没生效的数字上比报错更糟
+      await configStore.fetchConfig()
+    } finally {
+      ceilingBusy.value = false
+    }
   }
 
   /**
@@ -575,6 +732,17 @@ export function useFanCurveEditor() {
     checkServiceStatus,
     handleServiceToggle,
     handleHandoffToEc,
+    resetToDefaults,
+    ceilingEnabled,
+    ceilingRpm,
+    ceilingTemp,
+    ceilingBusy,
+    ceilingApplied,
+    ceilingHint,
+    ceilingTempRange,
+    handleCeilingToggle,
+    applyCeilingValues,
+    refreshCeilingState,
     composite,
     safeMapX,
     safeMapY,

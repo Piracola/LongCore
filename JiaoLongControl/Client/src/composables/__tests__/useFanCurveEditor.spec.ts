@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -41,7 +43,16 @@ let runningAfterStop = true
 const CONFIG = {
   Version: 'test',
   App: { Theme: 'dark' },
-  Fan: { Enabled: true, FanCurveMerge: false, CpuFanCurve: [], GpuFanCurve: [] },
+  Fan: {
+    Enabled: true,
+    FanCurveMerge: false,
+    // 噪音封顶：默认关。开启态用例自己打开并在 finally 里关回去（CONFIG 是模块级共享对象）
+    CeilingEnabled: false,
+    RpmCap: 3500,
+    CeilingTempWallC: 88,
+    CpuFanCurve: [],
+    GpuFanCurve: [],
+  },
 }
 
 function hostOk(data: unknown) {
@@ -163,6 +174,7 @@ describe('曲线页「交还 EC 固件温控」出口', () => {
       'success',
       'success',
       'success',
+      'skipped', // 未启用噪音封顶 → 「关闭噪音封顶」跳过（启用时是必需步骤）
     ])
     expect(editor.composite.state.value.phase).toBe('success')
 
@@ -249,6 +261,7 @@ describe('曲线页「交还 EC 固件温控」出口', () => {
       'success',
       'success',
       'success',
+      'skipped', // 未启用噪音封顶 → 「关闭噪音封顶」跳过（启用时是必需步骤）
     ])
     expect(editor.composite.state.value.steps[0]!.message).toContain('独立回读确认已停止')
 
@@ -304,6 +317,106 @@ describe('曲线页「交还 EC 固件温控」出口', () => {
     expect(editor.composite.state.value.phase).toBe('partial')
     expect(editor.composite.state.value.partialApplied).toBe(true)
     expect(editor.composite.state.value.message).toContain('部分应用')
+
+    wrapper.unmount()
+  })
+
+  it('启用噪音封顶时交还 EC：必须先真发 SetNoiseCeiling(false)，再落盘 Enabled=false', async () => {
+    // 封顶开着时 Fan.Enabled 一定是 true（后端 UpdateFanCeiling 写的）。交还只落盘
+    // Fan.Enabled=false 而把封顶留在配置里，下次开机 SelfStart 的 ceiling 分支会把曲线
+    // 重新拉起来 —— 用户看到的是"明明交还了，开机又自己回来"。
+    CONFIG.Fan.CeilingEnabled = true
+    try {
+      const wrapper = await mountEditor()
+
+      expect(await editor.handleHandoffToEc()).toBe(true)
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(1)
+      const order = calls.map((c) => `${c.namespace}.${c.method}`)
+      expect(order.indexOf('AutoFan.SetNoiseCeiling')).toBeGreaterThan(-1)
+      // 关封顶排在三步之后：此时 Fan.Enabled 已落盘为 false，后端 UpdateFanCeiling(false)
+      // 保存 Config 时看到的就是「已交还 + 无封顶」这份自洽配置。
+      expect(order.indexOf('AutoFan.SetNoiseCeiling')).toBeGreaterThan(
+        order.indexOf('ConfigCtrl.SetConfig'),
+      )
+      expect(editor.composite.state.value.steps.map((s) => s.status)).toEqual([
+        'success',
+        'success',
+        'success',
+        'success',
+      ])
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+    }
+  })
+})
+
+describe('曲线页「恢复默认」', () => {
+  it('复位 CPU/GPU 两条曲线并经既有存盘路径保存，Fan.Enabled 不被触碰', async () => {
+    // 交还 EC 之后 Fan.Enabled 已是 false —— 恢复默认绝不能顺手改它：
+    // AGENTS.md 风扇控制边界（关掉会停曲线服务交还 EC，那不是本按钮的职责）。
+    // 这里把 Enabled 置 true 更狠：如果实现里误碰了开关，保存值会变 false 被抓到。
+    CONFIG.Fan.Enabled = true
+    CONFIG.Fan.CpuFanCurve = [{ temp: 50, speed: 5000 }]
+    CONFIG.Fan.GpuFanCurve = [{ temp: 50, speed: 5000 }]
+    const wrapper = await mountEditor()
+
+    expect(editor.cpuPoints.value).toEqual([{ temp: 50, speed: 5000 }])
+
+    editor.resetToDefaults()
+    // 深度 watch 的防抖是 500ms，自动保存在那之后
+    await new Promise((r) => setTimeout(r, 700))
+    await flushPromises()
+
+    const expectedCpu = [
+      { temp: 60, speed: 1500 },
+      { temp: 65, speed: 1800 },
+      { temp: 70, speed: 2800 },
+      { temp: 75, speed: 3200 },
+      { temp: 80, speed: 3500 },
+      { temp: 85, speed: 3600 },
+      { temp: 90, speed: 4500 },
+      { temp: 95, speed: 5800 },
+    ]
+    expect(editor.cpuPoints.value).toEqual(expectedCpu)
+    expect(editor.gpuPoints.value[0]).toEqual({ temp: 60, speed: 1500 })
+
+    expect(savedConfigs.length).toBeGreaterThanOrEqual(1)
+    const fan = savedConfigs.at(-1)!.Fan as Record<string, unknown>
+    expect(fan.CpuFanCurve).toEqual(expectedCpu)
+    // 安全边界：恢复默认只动曲线，不动总开关
+    expect(fan.Enabled).toBe(true)
+    expect(fan.GpuFanCurve).toHaveLength(7)
+
+    wrapper.unmount()
+    // CONFIG 是模块级共享对象，别把脏值漏给后续用例
+    CONFIG.Fan.Enabled = true
+    CONFIG.Fan.CpuFanCurve = []
+    CONFIG.Fan.GpuFanCurve = []
+  })
+
+  it('两处出厂值一致性：composable 默认曲线 == JiaoLongConfig.FanSection（AGENTS.md 红线）', async () => {
+    // 「改完默认曲线要同步两处」是 AGENTS.md 风扇控制边界的硬约束，不同步会
+    // 「打开页面先跳一下」。文本解析 C# 集合初始化器 —— 数值常量不会写错位置。
+    const wrapper = await mountEditor()
+
+    const serverSource = readFileSync(
+      join(process.cwd(), '..', 'Server', 'Core', 'Models', 'JiaoLongConfig.cs'),
+      'utf8',
+    )
+    const parseServerCurve = (prop: string): Array<{ temp: number; speed: number }> => {
+      const m = serverSource.match(
+        new RegExp(`List<FanPoint> ${prop}[^=]*= new\\(\\)\\s*\\{([\\s\\S]*?)\\n\\s*\\};`),
+      )
+      if (!m) throw new Error(`JiaoLongConfig.cs 里找不到 ${prop} 的集合初始化器`)
+      const pairs = [...m[1]!.matchAll(/\{ temp = (\d+), speed = (\d+) \}/g)]
+      if (pairs.length === 0) throw new Error(`${prop} 一条曲线点都没解析到`)
+      return pairs.map((p) => ({ temp: Number(p[1]), speed: Number(p[2]) }))
+    }
+
+    expect(editor.cpuPoints.value).toEqual(parseServerCurve('CpuFanCurve'))
+    expect(editor.gpuPoints.value).toEqual(parseServerCurve('GpuFanCurve'))
 
     wrapper.unmount()
   })
