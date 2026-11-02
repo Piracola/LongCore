@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using JiaoLongControl.Server.Core.Models;
+using JiaoLongControl.Server.Core.Services;
 using JiaoLongControl.Server.Core.Utils;
 using JiaoLongControl.Server.Interop;
 using log4net;
@@ -570,6 +571,54 @@ public class AutoFanControl : IDisposable
         // CpuTempWall 的值域(60~100)一致, 免得这里放过一个闸门稍后会拒绝的值。
         var cap = Math.Clamp(rpmCap, 1500, 5800);
         var wall = Math.Clamp(tempWallC, 60, 100);
+
+        // ── 已经生效时的两条快路 ────────────────────────────────────────────
+        // 这条事务要在宿主 UI 线程上写 4 次 EC(撞上闸门限流时每次还要睡 400ms 等令牌),
+        // 实测整条 1.2~1.6 秒。前端滑块一次拖动就会连发几十次, 后面的调用等满 8 秒超时,
+        // 界面只剩一摞"桥接调用超时"(2026-11-02 现场: 70 分钟 101 次启用、231 次限流拦截)。
+        // 因此: 参数没变 → 什么都不做; 只改了值 → 只补写温度墙。功耗子状态 / SPL / SPPT /
+        // 频率都是**首次**启用时写好的, 重来一遍只是多占一次 UI 线程。
+        //
+        // 判据必须读一次硬件: 自定义功耗子状态除了本类, 前端 stores/mode.ts 的 followFirmware
+        // 也会直接调 CPU.SetCustomMode(false), 那条路不经过撤销封顶 —— 只看 _ceilingApplied
+        // 会得出"墙还在"的假绿。读一次 WMI 比盲写四次便宜得多。
+        //
+        // 一律按 byte 读命令 23(255 = 读不到, 读不到就当"可能没开"走完整事务), 不用
+        // CPU.GetCustomMode(): 它把业务值塞进 Success, 违反 CommandResult 契约(见 AGENTS.md
+        // 模式约定)。谁按契约把它改成「读取成功 + Data」, 这里的守卫就会静默变成恒真。
+        try
+        {
+            var customRaw = MethodServices.GetValue<byte>(MethodName.CPUPower);
+            if (_ceilingApplied &&
+                Bridge.Instance.Config.Fan.CeilingEnabled &&
+                customRaw == (byte)CPUPower.OpenState)
+            {
+                // 上限要有执行者。Start() 自己幂等, 服务被停掉时这里补起来。
+                Start();
+
+                if (Bridge.Instance.Config.Fan.RpmCap == cap &&
+                    Bridge.Instance.Config.Fan.CeilingTempWallC == wall)
+                    return new CommandResult(true, $"噪音封顶已在生效: 转速 ≤ {cap} RPM, EC 温度墙 {wall}℃");
+
+                var retuned = CpuPowerWriteWithRetry(() => Bridge.Instance.CPU.SetCPUTempWall((byte)wall));
+                if (!retuned.Success)
+                {
+                    // 不放弃封顶: 旧墙还在生效, 这时候把降频通道一起关掉才是更坏的形态。
+                    Logger.Error($"噪音封顶参数未更新: 温度墙 {wall}℃ 写入失败({retuned.Message}), 仍按原值生效");
+                    return new CommandResult(false, $"温度墙 {wall}℃ 未写入, 仍按原值生效: {retuned.Message}");
+                }
+
+                Bridge.Instance.UpdateFanCeiling(true, cap, wall);
+                Logger.Warn($"噪音封顶参数已更新: 转速 ≤ {cap} RPM, EC 温度墙 {wall}℃ " +
+                            "(仅补写温度墙; SPL/SPPT/频率沿用首次启用时的值)");
+                return new CommandResult(true, $"封顶参数已更新: 转速 ≤ {cap} RPM, CPU 到 {wall}℃ 自动降频");
+            }
+        }
+        catch (Exception ex)
+        {
+            // 快路自身出错就照旧走完整事务 —— 它会把该写的都写一遍, 这里不必单独收尾。
+            Logger.Warn("噪音封顶快路探测失败, 改走完整事务: " + ex.Message);
+        }
 
         try
         {

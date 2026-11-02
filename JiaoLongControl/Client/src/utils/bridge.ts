@@ -456,13 +456,13 @@ export const Boot = {
 }
 
 export const AutoFanControl = {
-  Start: () => call(raw.AutoFan.Start()),
-  Stop: () => call(raw.AutoFan.Stop()),
-  IsRunning: () => call(raw.AutoFan.IsRunning()),
+  Start: () => call(raw.AutoFan.Start(), 'AutoFan.Start'),
+  Stop: () => call(raw.AutoFan.Stop(), 'AutoFan.Stop'),
+  IsRunning: () => call(raw.AutoFan.IsRunning(), 'AutoFan.IsRunning'),
   /** 噪音封顶开关: 后端在同一事务里下发温度墙 + 落盘转速上限, 失败会整体放弃 */
   SetNoiseCeiling: (enabled: boolean, rpmCap: number, tempWallC: number) =>
-    call(raw.AutoFan.SetNoiseCeiling(enabled, rpmCap, tempWallC)),
-  GetNoiseCeiling: () => call(raw.AutoFan.GetNoiseCeiling()),
+    call(raw.AutoFan.SetNoiseCeiling(enabled, rpmCap, tempWallC), 'AutoFan.SetNoiseCeiling'),
+  GetNoiseCeiling: () => call(raw.AutoFan.GetNoiseCeiling(), 'AutoFan.GetNoiseCeiling'),
 }
 
 export const NvidiaGpu = {
@@ -604,9 +604,9 @@ export const Power = {
 }
 
 export const Config = {
-  GetConfig: () => call(raw.ConfigCtrl.GetConfig()),
+  GetConfig: () => call(raw.ConfigCtrl.GetConfig(), 'Config.GetConfig'),
   SetConfig: (config: import('@/types/config').JiaoLongConfigType) =>
-    call(raw.ConfigCtrl.SetConfig(JSON.stringify(config))),
+    call(raw.ConfigCtrl.SetConfig(JSON.stringify(config)), 'Config.SetConfig'),
 }
 const postMessage = (message: unknown) => {
   if (!window.chrome?.webview) {

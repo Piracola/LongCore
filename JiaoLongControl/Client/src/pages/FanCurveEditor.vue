@@ -38,7 +38,7 @@ const {
   ceilingHint,
   ceilingTempRange,
   handleCeilingToggle,
-  applyCeilingValues,
+  scheduleCeilingApply,
   composite,
   safeMapX,
   safeMapY,
@@ -133,9 +133,8 @@ function formatSavedAt(value: number | null) {
               :min="speedRange[0]"
               :max="speedRange[1]"
               :step="100"
-              :disabled="ceilingBusy"
               class="ceiling-slider"
-              @change="applyCeilingValues"
+              @change="scheduleCeilingApply"
             />
             <span class="ceiling-value tnum">{{ ceilingRpm }} RPM</span>
           </div>
@@ -146,9 +145,8 @@ function formatSavedAt(value: number | null) {
               :min="ceilingTempRange[0]"
               :max="ceilingTempRange[1]"
               :step="1"
-              :disabled="ceilingBusy"
               class="ceiling-slider"
-              @change="applyCeilingValues"
+              @change="scheduleCeilingApply"
             />
             <span class="ceiling-value tnum">{{ ceilingTemp }} °C</span>
           </div>

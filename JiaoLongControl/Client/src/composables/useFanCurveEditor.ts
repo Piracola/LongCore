@@ -568,7 +568,7 @@ export function useFanCurveEditor() {
   // 温度墙(降频)必须先落地, 成功了才允许转速上限生效 —— 反过来会留下一个
   // "风扇被压住、降频还没生效"的窗口, 那正是这个功能最危险的形态。
   // 前端在这里只负责调用与显示, 不自己拼步骤, 也不自己写配置:
-  // 封顶的三个字段由后端落盘, 前端写完必重新拉取(configStore.fetchConfig)。
+  // 封顶的三个字段由后端落盘, 前端写完必重新拉取(configStore.refresh —— 强制, 见下)。
   const ceilingEnabled = computed(() => configStore.config?.Fan?.CeilingEnabled ?? false)
   const ceilingRpm = ref(3500)
   const ceilingTemp = ref(88)
@@ -578,10 +578,28 @@ export function useFanCurveEditor() {
   /** 温度上限可调范围: 与后端 FanSection.CeilingTempWallC 的 ConfigRange + 写入闸门同口径 */
   const ceilingTempRange: [number, number] = [60, 100]
 
+  /** 滑块停下多久才下发。Arco 的 a-slider 没有"松手"事件, 拖动中每走一步都会触发 change */
+  const CEILING_APPLY_DEBOUNCE_MS = 400
+  let ceilingApplyTimer: number | null = null
+  /** 一笔下发还没回来; 期间的新值只记成"稍后再跑一次", 不排队 */
+  let ceilingApplyInFlight = false
+  let ceilingApplyPending = false
+
+  onUnmounted(() => {
+    if (ceilingApplyTimer !== null) clearTimeout(ceilingApplyTimer)
+  })
+
+  /** 有下发在路上或排队中（含 400ms 去抖窗口）。这期间配置回写不得覆盖滑块上的手 */
+  const ceilingApplyBusy = () =>
+    ceilingApplyTimer !== null || ceilingApplyInFlight || ceilingApplyPending
+
   watch(
     () => configStore.config?.Fan,
     (fan) => {
       if (!fan) return
+      // 拖动途中不要用配置快照盖回去: 一次事务 1.2~1.6s, 用户还在拖的时候配置一刷新
+      // 滑块就会弹回上一次下发值, 紧接着那次补发又因"值已相等"被跳过 —— 最新值永远发不出去。
+      if (ceilingApplyBusy()) return
       ceilingRpm.value = fan.RpmCap
       ceilingTemp.value = fan.CeilingTempWallC
     },
@@ -616,9 +634,10 @@ export function useFanCurveEditor() {
     try {
       const res = await AutoFanControl.SetNoiseCeiling(enable, ceilingRpm.value, ceilingTemp.value)
       if (!res.Success) throw new Error(res.Message || '噪音封顶操作失败')
-      // 后端会顺手改写 Fan.Enabled / 三个封顶字段 —— 不重新拉取的话, 下一次
-      // saveConfig(曲线自动保存、设置页保存)会把旧值推回去。
-      await configStore.fetchConfig()
+      // 后端会顺手改写 Fan.Enabled / 三个封顶字段 —— **必须 refresh（强制）**。
+      // fetchConfig() 在配置已加载时直接 return，写了等于没写：开关会停在旧的 false 上，
+      // 灰着不动，直到别处（曲线自动保存 → config-changed）碰巧把配置重拉一次。
+      await configStore.refresh()
       await fanStore.refreshCurveService()
       await refreshCeilingState()
       Message.success(res.Message)
@@ -634,7 +653,7 @@ export function useFanCurveEditor() {
       Message.error(error instanceof Error ? error.message : '噪音封顶操作失败')
       // 后端可能已经把配置改了一半(关闭时: 转速上限已撤、功耗态没关掉)，重新拉一次，
       // 别让卡片停在"还是开着"的旧状态上 —— 那正是让人分不清到底生效了没有的来源。
-      await configStore.fetchConfig().catch(() => undefined)
+      await configStore.refresh().catch(() => undefined)
       await refreshCeilingState()
       activity.record({
         source: 'user',
@@ -646,25 +665,52 @@ export function useFanCurveEditor() {
       return false
     } finally {
       ceilingBusy.value = false
+      // 开关在途时被记下的滑块改动，这时补发一次。
+      if (ceilingApplyPending) {
+        ceilingApplyPending = false
+        void applyCeilingValues()
+      }
     }
   }
 
   /**
-   * 滑块松手时把新值下发给硬件。未启用时只停在界面上, 等用户点开关才真正下发 ——
-   * 没有"只改数字就悄悄开始封顶"这种暗行为。
+   * 滑块停手后下发（模板绑定的是它，不是 applyCeilingValues）。
+   *
+   * **必须去抖**：Arco 的 a-slider 没有"松手"事件，拖动过程中每走一步都会触发一次
+   * change；而一次下发是一整条后端事务（开自定义功耗子状态 + 四次 EC 写入 + 存盘，
+   * 实测 1.2~1.6 秒，且全程占着宿主 UI 线程）。一次拖动因此会排出几十条事务，
+   * 后面的调用等满 8 秒超时 —— 界面就剩一摞"桥接调用超时"（2026-11-02 现场）。
+   *
+   * 未启用时只停在界面上，等用户点开关才真正下发 —— 没有"只改数字就悄悄开始封顶"这种暗行为。
    */
+  function scheduleCeilingApply(): void {
+    if (ceilingApplyTimer !== null) clearTimeout(ceilingApplyTimer)
+    ceilingApplyTimer = window.setTimeout(() => {
+      ceilingApplyTimer = null
+      void applyCeilingValues()
+    }, CEILING_APPLY_DEBOUNCE_MS)
+  }
+
   async function applyCeilingValues(): Promise<void> {
     if (!ceilingEnabled.value) return
+    // 开关自己在下发时让一让：否则"关封顶"还在路上，滑块这笔 SetNoiseCeiling(true) 随后执行，
+    // 后端会把刚关掉的命令 23 重新打开 —— 用户明明关了，开关又自己亮了。
+    if (ceilingBusy.value || ceilingApplyInFlight) {
+      ceilingApplyPending = true
+      return
+    }
     const fan = configStore.config?.Fan
     if (fan && fan.RpmCap === ceilingRpm.value && fan.CeilingTempWallC === ceilingTemp.value) return
 
-    ceilingBusy.value = true
+    ceilingApplyInFlight = true
     try {
       const res = await AutoFanControl.SetNoiseCeiling(true, ceilingRpm.value, ceilingTemp.value)
       if (!res.Success) throw new Error(res.Message || '应用封顶参数失败')
-      await configStore.fetchConfig()
+      // 强制重拉（refresh 而不是 fetchConfig）：fetchConfig 在配置已加载时直接 return，
+      // 不刷新的话 ceilingEnabled / ceilingRpm 永远停在旧值 —— 开关就灰着不动。
+      await configStore.refresh()
       await refreshCeilingState()
-      Message.success('封顶参数已应用')
+      Message.success(res.Message || '封顶参数已应用')
       activity.record({
         source: 'user',
         intent: '调整噪音封顶参数',
@@ -675,9 +721,16 @@ export function useFanCurveEditor() {
     } catch (error) {
       Message.error(error instanceof Error ? error.message : '应用封顶参数失败')
       // 回到后端真实值: 停在没生效的数字上比报错更糟
-      await configStore.fetchConfig()
+      await configStore.refresh().catch(() => undefined)
+      // 后端可能已经整体放弃封顶(_ceilingApplied 清掉、命令 23 关掉)，状态标签必须跟着走，
+      // 否则卡片还挂着"生效中"。
+      await refreshCeilingState()
     } finally {
-      ceilingBusy.value = false
+      ceilingApplyInFlight = false
+      if (ceilingApplyPending) {
+        ceilingApplyPending = false
+        void applyCeilingValues()
+      }
     }
   }
 
@@ -741,6 +794,7 @@ export function useFanCurveEditor() {
     ceilingHint,
     ceilingTempRange,
     handleCeilingToggle,
+    scheduleCeilingApply,
     applyCeilingValues,
     refreshCeilingState,
     composite,

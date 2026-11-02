@@ -20,6 +20,7 @@ import { useFanCurveEditor } from '@/composables/useFanCurveEditor'
 interface Call {
   namespace: string
   method: string
+  args: unknown[]
 }
 
 let calls: Call[] = []
@@ -75,7 +76,7 @@ function installHost(): void {
         get: (_target, method) => {
           if (typeof method !== 'string' || method === 'then') return undefined
           return (...args: unknown[]) => {
-            calls.push({ namespace, method })
+            calls.push({ namespace, method, args })
             const failed = failOn(namespace, method)
             // 停服务本身会改变运行态：成功 = 已停，失败 = 由 runningAfterStop 指定
             if (namespace === 'AutoFan' && method === 'Stop') {
@@ -89,6 +90,16 @@ function installHost(): void {
               }
             }
             if (failed) return hostFail('注入的失败')
+            // 后端 SetNoiseCeiling / UpdateFanCeiling 会把「已启用 + 两个上限」落盘 ——
+            // 桩必须照做，否则「开关下达后界面会不会跟着变」根本验不到。
+            if (namespace === 'AutoFan' && method === 'SetNoiseCeiling') {
+              const enabled = Boolean(args[0])
+              CONFIG.Fan.CeilingEnabled = enabled
+              if (enabled) {
+                CONFIG.Fan.RpmCap = Number(args[1])
+                CONFIG.Fan.CeilingTempWallC = Number(args[2])
+              }
+            }
             if (namespace === 'ConfigCtrl' && method === 'GetConfig') {
               return hostOk(JSON.parse(JSON.stringify(CONFIG)))
             }
@@ -344,6 +355,81 @@ describe('曲线页「交还 EC 固件温控」出口', () => {
         'success',
         'success',
       ])
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+    }
+  })
+})
+
+describe('噪音封顶参数下发', () => {
+  it('一次拖动只发一次 SetNoiseCeiling（滑块每走一步都会触发 change）', async () => {
+    // 2026-11-02 现场：滑块每走一步就发一整条事务（开功耗子状态 + 四次 EC 写入 + 存盘，
+    // 实测 1.2~1.6 秒，全程占着宿主 UI 线程），一次拖动排出几十条，后面的调用等满 8 秒，
+    // 界面只剩一摞「桥接调用超时」。去抖后一条拖动只该落地一次。
+    CONFIG.Fan.CeilingEnabled = true
+    try {
+      const wrapper = await mountEditor()
+
+      editor.ceilingTemp.value = 90
+      for (let i = 0; i < 5; i++) editor.scheduleCeilingApply()
+
+      // 去抖窗口内一次都不该发
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(0)
+
+      await new Promise((r) => setTimeout(r, 600))
+      await flushPromises()
+
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(1)
+      // bug2 的可见症状就在这一行：下发成功后开关必须真的亮起来，不能等切页才变
+      expect(editor.ceilingEnabled.value).toBe(true)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingTempWallC = 88
+    }
+  })
+
+  it('单飞：在途时再触发不排队，结束后用最新值补发一次', async () => {
+    CONFIG.Fan.CeilingEnabled = true
+    try {
+      const wrapper = await mountEditor()
+
+      editor.ceilingTemp.value = 90
+      const first = editor.applyCeilingValues() // 故意不 await：让它在途
+      editor.ceilingTemp.value = 92
+      const second = editor.applyCeilingValues() // 撞在途 → 只记一笔"稍后再跑"
+
+      await Promise.all([first, second])
+      await flushPromises()
+
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(2)
+      const args = calls.filter((c) => c.method === 'SetNoiseCeiling').map((c) => c.args)
+      expect(args[0]![2]).toBe(90)
+      // 补发的是最后一次改动，不是排队队列里的中间值
+      expect(args[1]![2]).toBe(92)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingTempWallC = 88
+    }
+  })
+
+  it('开关之后强制重拉配置：否则 ceilingEnabled 停在旧值，开关灰着不动', async () => {
+    // fetchConfig() 在配置已加载时直接 return，用它在下发后刷新等于没刷 ——
+    // 后端已落盘 CeilingEnabled=true，前端的开关却还灰着，直到别处碰巧推了 config-changed。
+    try {
+      const wrapper = await mountEditor()
+      const getConfigBefore = countOf('ConfigCtrl', 'GetConfig')
+
+      expect(await editor.handleCeilingToggle(true)).toBe(true)
+
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(1)
+      expect(countOf('ConfigCtrl', 'GetConfig')).toBeGreaterThan(getConfigBefore)
+      expect(editor.ceilingEnabled.value).toBe(true)
 
       wrapper.unmount()
     } finally {
