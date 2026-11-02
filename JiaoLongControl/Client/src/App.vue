@@ -59,7 +59,8 @@ function onWebViewMessage(e: MessageEvent) {
       configStore.refresh()
       return
     }
-    // 切档会撤销噪音封顶（命令 23 一关温度墙就失效），后端主动通知。
+    // 命令 23 一关温度墙就失效：切档会自动关它，CPU 页「跟随固件」也会关它 ——
+    // 两条路都会把封顶整体收回并主动通知。
     // 不重新拉配置的话，曲线页卡片和 CPU 页那句「封顶接管」会一直停在旧状态 ——
     // 用户看到「生效中」，实际转速上限和降频都已经收回去了。
     if (type === 'noise-ceiling') {

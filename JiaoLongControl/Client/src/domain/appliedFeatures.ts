@@ -135,7 +135,8 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
     group: 'cpu',
     intentPath: null,
     readback: { method: 'CPU.GetCustomMode', kind: 'direct' },
-    readbackNote: 'CPU.GetCustomMode 直接读命令 23 的子状态（True=自定义覆盖生效）',
+    readbackNote:
+      'CPU.GetCustomMode 直接读命令 23 的子状态（读取成功时 Data=true 表示自定义覆盖生效）',
     reversibility: 'b',
     intentRule: { kind: 'present' },
     observedRule: { kind: 'truthy' },
@@ -151,7 +152,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
     writePath: 'src/domain/cpuPowerPlan.ts:40',
     conclusion: 'keep',
     conclusionReason:
-      '首页胶囊「自定义」与 CPU 页共用同一份下发口径；有关闭出口（stores/mode.ts:271-289 followFirmware → CPU.SetCustomMode(false)）',
+      '首页胶囊「自定义」与 CPU 页共用同一份下发口径；有关闭出口（stores/mode.ts 的 followFirmware —— 封顶开着时先撤回封顶，再由它关掉命令 23）',
   },
   {
     id: 'cpu.long-power',

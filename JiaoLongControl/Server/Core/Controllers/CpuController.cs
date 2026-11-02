@@ -83,10 +83,25 @@ namespace JiaoLongControl.Server.Core.Controllers
             return new CommandResult(res, res ? "设置成功" : "设置失败");
         }
 
+        /// <summary>
+        /// 命令 23 自定义功耗子状态是否开着。
+        ///
+        /// **这是查询: 读取成功就恒 Success = true, 取值在 Data**(2026-10-06 契约)。
+        /// 旧实现把业务值塞进了 Success: 看板以 `Success !== true` 判「读取失败」, 于是
+        /// 正常关闭时那一行显示「读取失败」; 开着时 Success = true 而 Data 是 null, 按
+        /// truthy 判又显示「未应用」—— 两头都是假红。
+        ///
+        /// 按 byte 读(读失败 = 255): 不能把"读不到"当成"已关", 否则看板会把读不到报成
+        /// 未应用。与 AGENTS.md 模式约定里命令 8 / 23 的读法一致。
+        /// </summary>
         public CommandResult GetCustomMode()
         {
-            var res = MethodServices.GetValue<CPUPower>(MethodName.CPUPower);
-            return new CommandResult(res == CPUPower.OpenState, res == CPUPower.OpenState ? "已开启" : "已关闭");
+            var raw = MethodServices.GetValue<byte>(MethodName.CPUPower);
+            if (raw != (byte)CPUPower.OpenState && raw != (byte)CPUPower.CloseState)
+                return new CommandResult(false, "读取自定义功耗子状态失败");
+
+            var open = raw == (byte)CPUPower.OpenState;
+            return new CommandResult(true, "获取成功", open);
         }
 
         public CommandResult GetCpuUsage()

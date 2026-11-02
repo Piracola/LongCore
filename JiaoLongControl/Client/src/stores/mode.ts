@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { CPU, PerformanceMode, SystemPerMode } from '@/utils/bridge'
+import { AutoFanControl, CPU, PerformanceMode, SystemPerMode } from '@/utils/bridge'
 import { FIRMWARE_MODE_LABELS, toFirmwareMode, type FirmwareMode } from '@/domain/modes'
 import { useActivityStore } from '@/stores/activity'
 import { applySavedCpuPower } from '@/domain/cpuPowerPlan'
@@ -285,7 +285,18 @@ export const useModeStore = defineStore('performanceMode', {
       this.syncing = true
       this.lastError = null
       try {
-        const res = await CPU.SetCustomMode(false)
+        // 关命令 23 会让 EC 温度墙一起失效。封顶开着时不能在这里直接关 23 —— 那会把
+        // 「封顶仍在」留在配置和卡片上：墙上限已经没了，界面还写着生效中。
+        // 交给封顶自己的关闭路径（撤转速上限 → 落盘 → 关 23 → 通知界面刷新）。
+        const ceiling = await AutoFanControl.GetNoiseCeiling()
+        const ceilingOn = ceiling.Success && ceiling.Data?.Enabled === true
+        const res = ceilingOn
+          ? await AutoFanControl.SetNoiseCeiling(
+              false,
+              ceiling.Data!.RpmCap,
+              ceiling.Data!.TempWallC,
+            )
+          : await CPU.SetCustomMode(false)
         if (!res.Success) {
           this.lastError = res.Message || '关闭自定义功耗失败'
           useActivityStore().record({

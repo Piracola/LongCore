@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   set: vi.fn(),
   setCustomMode: vi.fn(),
   applySaved: vi.fn(),
+  getCeiling: vi.fn(),
+  setCeiling: vi.fn(),
 }))
 
 vi.mock('@/utils/bridge', async (importOriginal) => {
@@ -19,6 +21,11 @@ vi.mock('@/utils/bridge', async (importOriginal) => {
     ...actual,
     PerformanceMode: { Get: mocks.get, Set: mocks.set },
     CPU: { ...actual.CPU, SetCustomMode: mocks.setCustomMode },
+    AutoFanControl: {
+      ...actual.AutoFanControl,
+      GetNoiseCeiling: mocks.getCeiling,
+      SetNoiseCeiling: mocks.setCeiling,
+    },
   }
 })
 
@@ -38,6 +45,12 @@ describe('模式三分离 store', () => {
     mocks.set.mockReset()
     mocks.setCustomMode.mockReset()
     mocks.applySaved.mockReset()
+    mocks.getCeiling.mockReset()
+    mocks.setCeiling.mockReset()
+    // 默认：没开封顶（各用例按需覆盖）
+    mocks.getCeiling.mockResolvedValue(
+      ok({ Enabled: false, Applied: false, RpmCap: 3500, TempWallC: 88 }),
+    )
   })
 
   it('启动读到三档：观察值落地，selected 跟随', async () => {
@@ -256,5 +269,35 @@ describe('模式三分离 store', () => {
     expect(mocks.setCustomMode).toHaveBeenCalledWith(false)
     expect(mocks.set).not.toHaveBeenCalled()
     expect(store.observedState).toBe('error')
+  })
+
+  it('followFirmware：封顶开着时不直接关命令 23，先走封顶关闭路径', async () => {
+    // 关命令 23 会让 EC 温度墙一起失效。直接关就是「墙上限没了、配置还说封顶开着」，
+    // 卡片会一直写着生效中。必须交给封顶自己的关闭路径（它撤上限、落盘、再关 23）。
+    mocks.get.mockResolvedValue(fail())
+    mocks.getCeiling.mockResolvedValue(
+      ok({ Enabled: true, Applied: true, RpmCap: 3000, TempWallC: 85 }),
+    )
+    mocks.setCeiling.mockResolvedValue(ok(null))
+    const store = useModeStore()
+
+    expect(await store.followFirmware()).toBe(true)
+    expect(mocks.setCeiling).toHaveBeenCalledWith(false, 3000, 85)
+    expect(mocks.setCustomMode).not.toHaveBeenCalled()
+  })
+
+  it('followFirmware：封顶关闭失败 → 不报成功，也不退回去直接关命令 23', async () => {
+    // 关闭失败意味着温度墙可能还开着。这时再补一个 SetCustomMode(false) 只会把
+    // 「封顶仍在配置里、23 已关」的坏组合做实 —— 宁可失败让用户重试。
+    mocks.get.mockResolvedValue(fail())
+    mocks.getCeiling.mockResolvedValue(
+      ok({ Enabled: true, Applied: true, RpmCap: 3000, TempWallC: 85 }),
+    )
+    mocks.setCeiling.mockResolvedValue(fail('温度墙没关掉'))
+    const store = useModeStore()
+
+    expect(await store.followFirmware()).toBe(false)
+    expect(mocks.setCustomMode).not.toHaveBeenCalled()
+    expect(store.lastError).toContain('温度墙没关掉')
   })
 })

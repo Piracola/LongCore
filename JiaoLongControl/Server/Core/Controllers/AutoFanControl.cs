@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using JiaoLongControl.Server.Core.Models;
-using JiaoLongControl.Server.Core.Services;
 using JiaoLongControl.Server.Core.Utils;
 using JiaoLongControl.Server.Interop;
 using log4net;
@@ -580,18 +579,13 @@ public class AutoFanControl : IDisposable
         // 频率都是**首次**启用时写好的, 重来一遍只是多占一次 UI 线程。
         //
         // 判据必须读一次硬件: 自定义功耗子状态除了本类, 前端 stores/mode.ts 的 followFirmware
-        // 也会直接调 CPU.SetCustomMode(false), 那条路不经过撤销封顶 —— 只看 _ceilingApplied
-        // 会得出"墙还在"的假绿。读一次 WMI 比盲写四次便宜得多。
-        //
-        // 一律按 byte 读命令 23(255 = 读不到, 读不到就当"可能没开"走完整事务), 不用
-        // CPU.GetCustomMode(): 它把业务值塞进 Success, 违反 CommandResult 契约(见 AGENTS.md
-        // 模式约定)。谁按契约把它改成「读取成功 + Data」, 这里的守卫就会静默变成恒真。
+        // 也会关掉它, 那条路不经过撤销封顶 —— 只看 _ceilingApplied 会得出"墙还在"的假绿。
+        // 读一次 WMI 比盲写四次便宜得多。读失败/读不到一律当"没开", 落到完整事务去重建。
         try
         {
-            var customRaw = MethodServices.GetValue<byte>(MethodName.CPUPower);
-            if (_ceilingApplied &&
-                Bridge.Instance.Config.Fan.CeilingEnabled &&
-                customRaw == (byte)CPUPower.OpenState)
+            var customProbe = Bridge.Instance.CPU.GetCustomMode();
+            var customOpen = customProbe.Success && customProbe.Data is true;
+            if (_ceilingApplied && Bridge.Instance.Config.Fan.CeilingEnabled && customOpen)
             {
                 // 上限要有执行者。Start() 自己幂等, 服务被停掉时这里补起来。
                 Start();
@@ -703,6 +697,9 @@ public class AutoFanControl : IDisposable
         {
             Bridge.Instance.UpdateFanCeiling(false);
             _ceilingApplied = false;
+            // 状态已经变了就要让界面知道。关封顶不只有开关这一个入口(还有 mode.ts 的
+            // 「跟随固件」), 卡片靠这条消息刷新; 少了它, 配置里已经关掉、界面还写生效中。
+            Bridge.Instance.NotifyWeb("{\"type\":\"noise-ceiling\",\"enabled\":false}");
 
             var closed = Bridge.Instance.CPU.SetCustomMode(false);
             if (!closed.Success)
