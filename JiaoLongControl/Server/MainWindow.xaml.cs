@@ -134,7 +134,7 @@ namespace JiaoLongControl.Server
                 {
                     try
                     {
-                        new SelfStart();
+                        new SelfStart(isResume: true);
                     }
                     catch (Exception ex)
                     {

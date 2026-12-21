@@ -15,5 +15,7 @@
         <Compile Include="..\JiaoLongControl\Server\Core\Services\ProtocolCodec.cs" Link="Core\ProtocolCodec.cs" />
         <Compile Include="..\JiaoLongControl\Server\Core\Services\SmuWriteGate.cs" Link="Core\SmuWriteGate.cs" />
         <Compile Include="..\JiaoLongControl\Server\Core\Models\SysEnums.cs" Link="Core\SysEnums.cs" />
+        <Compile Include="..\JiaoLongControl\Server\Core\Utils\CpuVoltageCodec.cs" Link="Core\CpuVoltageCodec.cs" />
+        <Compile Include="..\JiaoLongControl\Server\Core\Utils\StartupCeilingPolicy.cs" Link="Core\StartupCeilingPolicy.cs" />
     </ItemGroup>
 </Project>

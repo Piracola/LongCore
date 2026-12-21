@@ -34,10 +34,15 @@ const {
   ceilingRpm,
   ceilingTemp,
   ceilingBusy,
+  ceilingApplyInFlight,
+  ceilingAutoApply,
+  ceilingAutoBusy,
+  ceilingAutoApplyHint,
   ceilingApplied,
   ceilingHint,
   ceilingTempRange,
   handleCeilingToggle,
+  handleCeilingAutoApplyToggle,
   scheduleCeilingApply,
   composite,
   safeMapX,
@@ -120,6 +125,7 @@ function formatSavedAt(value: number | null) {
           <a-switch
             :model-value="ceilingEnabled"
             :loading="ceilingBusy"
+            :disabled="ceilingAutoBusy || ceilingApplyInFlight"
             :before-change="handleCeilingToggle"
             class="switch-accent"
           />
@@ -152,10 +158,25 @@ function formatSavedAt(value: number | null) {
           </div>
         </div>
 
+        <div class="ceiling-auto">
+          <div class="ceiling-auto-text">
+            <span class="ceiling-auto-label">启动时自动应用</span>
+            <span class="ceiling-auto-hint">{{ ceilingAutoApplyHint }}</span>
+          </div>
+          <a-switch
+            :model-value="ceilingAutoApply"
+            :loading="ceilingAutoBusy"
+            :disabled="ceilingBusy || ceilingApplyInFlight"
+            :before-change="handleCeilingAutoApplyToggle"
+            aria-label="启动时自动应用噪音封顶"
+            class="switch-accent"
+          />
+        </div>
+
         <div class="sub-info ceiling-note">
           开启后两路风扇都不超过上面的转速，温度由 CPU 降频守住（会掉一点帧率，这是用性能换安静）。
           降频要占用「自定义功耗」子状态，所以生效期间概览页显示「自定义」；切到三档会关闭封顶，
-          要恢复安静请重新开启。
+          要恢复安静请重新开启；开启「启动时自动应用」时下次启动会恢复。
         </div>
       </a-card>
 
@@ -523,6 +544,35 @@ function formatSavedAt(value: number | null) {
 
 .ceiling-slider {
   min-width: 0;
+}
+
+.ceiling-auto {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+
+.ceiling-auto-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ceiling-auto-label {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ceiling-auto-hint {
+  color: var(--weak);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .ceiling-note {

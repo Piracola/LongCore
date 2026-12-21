@@ -167,9 +167,9 @@ namespace JiaoLongControl.Server.Core.Controllers
                 foreach (var obj in searcher.Get())
                 {
                     ushort raw = Convert.ToUInt16(obj["CurrentVoltage"]);
-                    if (raw > 0)
+                    var volts = CpuVoltageCodec.DecodeWmiCurrentVoltage(raw);
+                    if (volts > 0)
                     {
-                        double volts = (raw & 0xFF) / 10.0;
                         return new CommandResult(true, "获取成功", Math.Round(volts, 3));
                     }
                 }
@@ -319,9 +319,10 @@ namespace JiaoLongControl.Server.Core.Controllers
                     foreach (var obj2 in searcher2.Get())
                     {
                         ushort raw2 = Convert.ToUInt16(obj2["CurrentVoltage"]);
-                        if (raw2 > 0)
+                        var volts = CpuVoltageCodec.DecodeWmiCurrentVoltage(raw2);
+                        if (volts > 0)
                         {
-                            stats.Voltage = Math.Round((raw2 & 0xFF) / 10.0, 3);
+                            stats.Voltage = Math.Round(volts, 3);
                             break;
                         }
                     }

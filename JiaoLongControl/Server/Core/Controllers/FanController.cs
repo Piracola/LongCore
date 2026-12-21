@@ -59,6 +59,20 @@ public class FanController : Blding64
     // 再包装成前端需要的 CommandResult。加 new 明确这是有意为之, 不是漏写 override。
     public new CommandResult RemoveFanSpeed()
     {
+        return RemoveFanSpeedCore(preserveAutoApplyOnBoot: false);
+    }
+
+    /// <summary>
+    /// 正常退出、崩溃恢复、过温看门狗释放走这里：同样交还 EC，但保留用户勾选的
+    /// 噪音封顶“启动时自动应用”。只有前端的主动交还/移除才走无参的公开版本。
+    /// </summary>
+    internal CommandResult RemoveFanSpeedPreservingAutoApply()
+    {
+        return RemoveFanSpeedCore(preserveAutoApplyOnBoot: true);
+    }
+
+    private CommandResult RemoveFanSpeedCore(bool preserveAutoApplyOnBoot)
+    {
         if (IsInitialized)
         {
             base.RemoveFanSpeed();
@@ -66,7 +80,7 @@ public class FanController : Blding64
             // 而温度墙还开着就会继续悄悄限性能 —— 用户点完「移除 / 交还 EC」只会觉得
             // "怎么反而更卡了"。收回口放在这里而不是各调用点: 曲线页三步与看板「移除」
             // 都要经过这个方法, 集中在这里才不会有漏网的入口。
-            AutoFanControl.RevokeCeilingOnHandoff();
+            AutoFanControl.RevokeCeilingOnHandoff(preserveAutoApplyOnBoot);
             return new CommandResult(true, "设置成功");
         }
 

@@ -5,13 +5,18 @@ namespace JiaoLongControl.Server.Core.Utils;
 
 public class SelfStart
 {
-    public SelfStart()
+    public SelfStart(bool isResume = false)
     {
         var bridge = Bridge.Instance;
         // 一致性修正必须读 ceiling 之前跑: 有一条移除路径(看板「移除」)不是曲线页那份实现,
         // 可能只把 Fan.Enabled 置 false 而留下封顶。矛盾配置会让下面 ceiling 分支把曲线
         // 重新拉起来 —— 用户"明明交还了, 开机自己又回来"就是这么来的。
-        if (bridge.Config.Fan.CeilingEnabled && !bridge.Config.Fan.Enabled)
+        var (staleHandoff, applySavedCeiling) = StartupCeilingPolicy.Evaluate(
+            isResume,
+            bridge.Config.Fan.CeilingEnabled,
+            bridge.Config.Fan.Enabled,
+            bridge.Config.Fan.CeilingAutoApplyOnBoot);
+        if (staleHandoff)
             AutoFanControl.ClearStaleCeilingOnBoot();
 
         // 噪音封顶在两处都需要额外拉起:
@@ -20,13 +25,29 @@ public class SelfStart
         // 即使"开机自启"没勾, 只要封顶开着也得拉起, 否则用户配的封顶在重启后静默失效,
         // 而他看到的是"设置还在"。
         var ceiling = bridge.Config.Fan.CeilingEnabled;
+        var appliedFromBootProfile = false;
+        // 正常退出会交还 EC 并清掉 CeilingEnabled，但用户勾选的“启动时自动应用”意愿和
+        // 参数仍在。只在进程新启动时按记录重做完整封顶事务（内部先温度墙、后风扇）；
+        // 睡眠恢复不重放这份自动应用意愿，避免用户刚关掉封顶、睡一下又被重新打开。
+        if (applySavedCeiling)
+        {
+            var fan = bridge.Config.Fan;
+            appliedFromBootProfile = bridge.AutoFan
+                .SetNoiseCeiling(true, fan.RpmCap, fan.CeilingTempWallC).Success
+                && bridge.Config.Fan.CeilingEnabled;
+            ceiling = bridge.Config.Fan.CeilingEnabled;
+        }
         // 封顶开启时顺序必须反过来: 先把温度墙(降频)落地, 再让曲线服务开始写转速。
         // Fan() 一启动, 控制循环第一拍就直写转速 —— 先起风扇就有了"风扇已被压住、
         // 降频还没到"的窗口, 与 SetNoiseCeiling 里刻意排的顺序自相矛盾。
         if (ceiling)
         {
-            CPU();
-            Fan();
+            // 自动应用那条路已经由 SetNoiseCeiling 完成整套事务与启动服务，不能重复下发。
+            if (!appliedFromBootProfile)
+            {
+                CPU();
+                Fan();
+            }
         }
         else
         {
@@ -86,6 +107,9 @@ public class SelfStart
             AutoFanControl.MarkCeilingApplied(applied);
             if (!applied)
                 AutoFanControl.WarnCeilingNotAppliedOnBoot(tempWall, opened);
+            // MarkCeilingApplied 在后台线程里改的是内存状态；通知前端重读，
+            // 否则界面若先一步读取过，会把「未确认」一直挂到切页。
+            bridge.NotifyWeb("{\"type\":\"noise-ceiling\",\"enabled\":true}");
         }
     }
 

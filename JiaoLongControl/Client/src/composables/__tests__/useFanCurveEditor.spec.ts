@@ -51,6 +51,7 @@ const CONFIG = {
     CeilingEnabled: false,
     RpmCap: 3500,
     CeilingTempWallC: 88,
+    CeilingAutoApplyOnBoot: false,
     CpuFanCurve: [],
     GpuFanCurve: [],
   },
@@ -99,6 +100,18 @@ function installHost(): void {
                 CONFIG.Fan.RpmCap = Number(args[1])
                 CONFIG.Fan.CeilingTempWallC = Number(args[2])
               }
+            }
+            if (namespace === 'AutoFan' && method === 'SaveNoiseCeilingProfile') {
+              CONFIG.Fan.RpmCap = Number(args[0])
+              CONFIG.Fan.CeilingTempWallC = Number(args[1])
+            }
+            if (namespace === 'AutoFan' && method === 'SetCeilingAutoApplyOnBoot') {
+              CONFIG.Fan.CeilingAutoApplyOnBoot = Boolean(args[0])
+            }
+            if (namespace === 'Fan' && method === 'RemoveFanSpeed') {
+              // 公开的 RemoveFanSpeed = 用户主动交还：后端会收回封顶和启动自动应用意愿。
+              CONFIG.Fan.CeilingEnabled = false
+              CONFIG.Fan.CeilingAutoApplyOnBoot = false
             }
             if (namespace === 'ConfigCtrl' && method === 'GetConfig') {
               return hostOk(JSON.parse(JSON.stringify(CONFIG)))
@@ -164,6 +177,7 @@ beforeEach(() => {
   throwOn = () => false
   isRunning = true
   runningAfterStop = true
+  CONFIG.Fan.CeilingAutoApplyOnBoot = false
   setActivePinia(createPinia())
   installHost()
 })
@@ -361,6 +375,25 @@ describe('曲线页「交还 EC 固件温控」出口', () => {
       CONFIG.Fan.CeilingEnabled = false
     }
   })
+
+  it('主动交还 EC 会同时关闭启动时自动应用，避免下次启动又被重新接管', async () => {
+    CONFIG.Fan.CeilingEnabled = true
+    CONFIG.Fan.CeilingAutoApplyOnBoot = true
+    try {
+      const wrapper = await mountEditor()
+
+      expect(await editor.handleHandoffToEc()).toBe(true)
+      await flushPromises()
+
+      expect(CONFIG.Fan.CeilingAutoApplyOnBoot).toBe(false)
+      expect(editor.ceilingAutoApply.value).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingAutoApplyOnBoot = false
+    }
+  })
 })
 
 describe('噪音封顶参数下发', () => {
@@ -434,6 +467,173 @@ describe('噪音封顶参数下发', () => {
       wrapper.unmount()
     } finally {
       CONFIG.Fan.CeilingEnabled = false
+    }
+  })
+
+  it('封顶未启用时改滑块只记录参数，不悄悄打开封顶', async () => {
+    CONFIG.Fan.CeilingEnabled = false
+    try {
+      const wrapper = await mountEditor()
+
+      editor.ceilingRpm.value = 3600
+      editor.ceilingTemp.value = 90
+      await editor.applyCeilingValues()
+      await flushPromises()
+
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(0)
+      expect(countOf('AutoFan', 'SaveNoiseCeilingProfile')).toBe(1)
+      expect(calls.find((c) => c.method === 'SaveNoiseCeilingProfile')?.args).toEqual([3600, 90])
+      expect(CONFIG.Fan.CeilingEnabled).toBe(false)
+      expect(CONFIG.Fan.RpmCap).toBe(3600)
+      expect(CONFIG.Fan.CeilingTempWallC).toBe(90)
+      expect(editor.ceilingEnabled.value).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.RpmCap = 3500
+      CONFIG.Fan.CeilingTempWallC = 88
+    }
+  })
+
+  it('配置还没加载时，不用界面占位默认值写封顶参数', async () => {
+    failOn = (ns, m) => ns === 'ConfigCtrl' && m === 'GetConfig'
+    const wrapper = await mountEditor()
+
+    expect(await editor.handleCeilingToggle(true)).toBe(false)
+    expect(await editor.handleCeilingAutoApplyToggle(true)).toBe(false)
+    editor.ceilingRpm.value = 4000
+    editor.ceilingTemp.value = 90
+    await editor.applyCeilingValues()
+
+    expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(0)
+    expect(countOf('AutoFan', 'SaveNoiseCeilingProfile')).toBe(0)
+    expect(countOf('AutoFan', 'SetCeilingAutoApplyOnBoot')).toBe(0)
+
+    wrapper.unmount()
+  })
+
+  it('启动时自动应用是独立意愿：只保存开关，不改变当前是否封顶', async () => {
+    CONFIG.Fan.CeilingEnabled = false
+    try {
+      const wrapper = await mountEditor()
+
+      expect(await editor.handleCeilingAutoApplyToggle(true)).toBe(true)
+      await flushPromises()
+
+      expect(countOf('AutoFan', 'SetCeilingAutoApplyOnBoot')).toBe(1)
+      expect(calls.find((c) => c.method === 'SetCeilingAutoApplyOnBoot')?.args).toEqual([true])
+      expect(editor.ceilingAutoApply.value).toBe(true)
+      expect(CONFIG.Fan.CeilingAutoApplyOnBoot).toBe(true)
+      expect(CONFIG.Fan.CeilingEnabled).toBe(false)
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(0)
+
+      expect(await editor.handleCeilingAutoApplyToggle(false)).toBe(true)
+      expect(editor.ceilingAutoApply.value).toBe(false)
+      expect(CONFIG.Fan.CeilingAutoApplyOnBoot).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingAutoApplyOnBoot = false
+    }
+  })
+
+  it('开启启动时自动应用时，把还没落盘的滑块值一并记住', async () => {
+    CONFIG.Fan.CeilingEnabled = false
+    try {
+      const wrapper = await mountEditor()
+
+      editor.ceilingRpm.value = 3700
+      editor.ceilingTemp.value = 86
+      expect(await editor.handleCeilingAutoApplyToggle(true)).toBe(true)
+      await flushPromises()
+
+      const saveAt = calls.findIndex((c) => c.method === 'SaveNoiseCeilingProfile')
+      const autoAt = calls.findIndex((c) => c.method === 'SetCeilingAutoApplyOnBoot')
+      expect(saveAt).toBeGreaterThan(-1)
+      expect(calls[saveAt]?.args).toEqual([3700, 86])
+      expect(autoAt).toBeGreaterThan(saveAt)
+      expect(CONFIG.Fan.RpmCap).toBe(3700)
+      expect(CONFIG.Fan.CeilingTempWallC).toBe(86)
+      expect(CONFIG.Fan.CeilingAutoApplyOnBoot).toBe(true)
+      expect(CONFIG.Fan.CeilingEnabled).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingAutoApplyOnBoot = false
+      CONFIG.Fan.RpmCap = 3500
+      CONFIG.Fan.CeilingTempWallC = 88
+    }
+  })
+
+  it('封顶未生效时记录参数失败：滑块回到后端真实值', async () => {
+    failOn = (ns, m) => ns === 'AutoFan' && m === 'SaveNoiseCeilingProfile'
+    CONFIG.Fan.CeilingEnabled = false
+    try {
+      const wrapper = await mountEditor()
+
+      editor.ceilingRpm.value = 4000
+      editor.ceilingTemp.value = 92
+      await editor.applyCeilingValues()
+      await flushPromises()
+
+      expect(editor.ceilingRpm.value).toBe(3500)
+      expect(editor.ceilingTemp.value).toBe(88)
+      expect(CONFIG.Fan.RpmCap).toBe(3500)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.RpmCap = 3500
+      CONFIG.Fan.CeilingTempWallC = 88
+    }
+  })
+
+  it('封顶已生效时开启自动应用，未落盘的参数仍走 SetNoiseCeiling 下发', async () => {
+    CONFIG.Fan.CeilingEnabled = true
+    try {
+      const wrapper = await mountEditor()
+
+      editor.ceilingRpm.value = 3600
+      expect(await editor.handleCeilingAutoApplyToggle(true)).toBe(true)
+      await flushPromises()
+
+      expect(countOf('AutoFan', 'SetNoiseCeiling')).toBe(1)
+      expect(countOf('AutoFan', 'SaveNoiseCeilingProfile')).toBe(0)
+      const setAt = calls.findIndex((c) => c.method === 'SetNoiseCeiling')
+      const autoAt = calls.findIndex((c) => c.method === 'SetCeilingAutoApplyOnBoot')
+      expect(autoAt).toBeGreaterThan(setAt)
+      expect(CONFIG.Fan.CeilingEnabled).toBe(true)
+      expect(CONFIG.Fan.RpmCap).toBe(3600)
+      expect(CONFIG.Fan.CeilingAutoApplyOnBoot).toBe(true)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingAutoApplyOnBoot = false
+      CONFIG.Fan.RpmCap = 3500
+      CONFIG.Fan.CeilingTempWallC = 88
+    }
+  })
+
+  it('启动时自动应用保存失败：开关不能停在假的开启状态', async () => {
+    failOn = (ns, m) => ns === 'AutoFan' && m === 'SetCeilingAutoApplyOnBoot'
+    CONFIG.Fan.CeilingEnabled = false
+    try {
+      const wrapper = await mountEditor()
+
+      expect(await editor.handleCeilingAutoApplyToggle(true)).toBe(false)
+      await flushPromises()
+
+      expect(editor.ceilingAutoApply.value).toBe(false)
+      expect(CONFIG.Fan.CeilingAutoApplyOnBoot).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      CONFIG.Fan.CeilingEnabled = false
+      CONFIG.Fan.CeilingAutoApplyOnBoot = false
     }
   })
 })

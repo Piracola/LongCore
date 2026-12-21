@@ -209,7 +209,7 @@ public static class ThermalWatchdog
     {
         try
         {
-            Bridge.Instance.Fan.RemoveFanSpeed();
+            Bridge.Instance.Fan.RemoveFanSpeedPreservingAutoApply();
             EcGuard.NoteReleased();
 
             lock (Lock) _engaged = false;

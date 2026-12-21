@@ -44,15 +44,16 @@ namespace JiaoLongControl.Server.Interop
 
             lock (_configLock)
             {
-                // 噪音封顶的三个字段只由 AutoFanControl.SetNoiseCeiling 写, 前端那份 config
-                // 是它拉取时的快照。若前端在开关封顶之后又保存了别的设置(曲线 / 日志级别),
-                // 整份覆盖会把这三个字段推回旧值 —— 结果是"配置说没封顶、硬件还在封顶",
-                // 下次启动 SelfStart 还会按错误的那份恢复。以硬件侧为准, 让无关保存碰不到它们。
+                // 噪音封顶的字段只由 AutoFanControl 的封顶接口写, 前端那份 config 是它拉取时的
+                // 快照。若前端在开关封顶之后又保存了别的设置(曲线 / 日志级别), 整份覆盖会把
+                // 这些字段推回旧值 —— 结果是"配置说没封顶、硬件还在封顶", 下次启动 SelfStart
+                // 还会按错误的那份恢复。以硬件侧为准, 让无关保存碰不到它们。
                 if (Config?.Fan != null && config.Fan != null)
                 {
                     config.Fan.CeilingEnabled = Config.Fan.CeilingEnabled;
                     config.Fan.RpmCap = Config.Fan.RpmCap;
                     config.Fan.CeilingTempWallC = Config.Fan.CeilingTempWallC;
+                    config.Fan.CeilingAutoApplyOnBoot = Config.Fan.CeilingAutoApplyOnBoot;
                     // 封顶开着时 Fan.Enabled 必须是 true —— 上限要有执行者。前端那份快照若在
                     // 开关封顶之后 500ms 内刚好有一次曲线自动保存, 会把 Enabled 推回旧值,
                     // 这里按 UpdateFanCeiling 的同口径强制一次, 别指望下次开机才纠正。
@@ -119,6 +120,21 @@ namespace JiaoLongControl.Server.Interop
                 // 上限靠曲线服务执行; 顺带把"软件接管风扇"落成 true, 否则下次启动
                 // SelfStart 不会拉起曲线服务, 上限就没人执行。
                 if (enabled) Config.Fan.Enabled = true;
+                ConfigSerializer.Save(Config);
+            }
+        }
+
+        /// <summary>
+        /// 保存噪音封顶的参数与“启动时自动应用”意愿。只改配置，不碰硬件；真正启用仍由
+        /// AutoFanControl.SetNoiseCeiling 按先温度墙、后转速上限的顺序执行。
+        /// </summary>
+        internal void UpdateFanCeilingProfile(int rpmCap, int tempWallC, bool autoApplyOnBoot)
+        {
+            lock (_configLock)
+            {
+                Config.Fan.RpmCap = Math.Clamp(rpmCap, 1500, 5800);
+                Config.Fan.CeilingTempWallC = Math.Clamp(tempWallC, 60, 100);
+                Config.Fan.CeilingAutoApplyOnBoot = autoApplyOnBoot;
                 ConfigSerializer.Save(Config);
             }
         }

@@ -257,6 +257,9 @@ public class FanSection
     [ConfigRange(60, 100)]
     public int CeilingTempWallC { get; set; } = 88;
 
+    [ConfigComment("启动时自动应用噪音封顶: 记住上面的转速与温度上限，LongCore 启动后自动重新启用（需另行开启系统开机自启）")]
+    public bool CeilingAutoApplyOnBoot { get; set; } = false;
+
     // 默认曲线: 噪声与性能的折中。
     // 目标不是"最安静", 而是把温度压在 CPU 温度墙(默认 95℃)以下, 避免到墙才猛拉 ——
     // 那正是 EC 固件表的老毛病(低温区压得极低, 91℃ 后才跳变)。

@@ -180,6 +180,8 @@ export interface BridgeApi {
     IsRunning(): HostBridgePromise<boolean>
     SetNoiseCeiling(enabled: boolean, rpmCap: number, tempWallC: number): HostBridgePromise<void>
     GetNoiseCeiling(): HostBridgePromise<NoiseCeilingInfo>
+    SaveNoiseCeilingProfile(rpmCap: number, tempWallC: number): HostBridgePromise<void>
+    SetCeilingAutoApplyOnBoot(enabled: boolean): HostBridgePromise<void>
   }
   NvidiaGpu: {
     GetGpuName(gpuIndex?: number): HostBridgePromise<string>
@@ -463,6 +465,12 @@ export const AutoFanControl = {
   SetNoiseCeiling: (enabled: boolean, rpmCap: number, tempWallC: number) =>
     call(raw.AutoFan.SetNoiseCeiling(enabled, rpmCap, tempWallC), 'AutoFan.SetNoiseCeiling'),
   GetNoiseCeiling: () => call(raw.AutoFan.GetNoiseCeiling(), 'AutoFan.GetNoiseCeiling'),
+  /** 封顶未生效时记录参数；只写配置，不碰硬件 */
+  SaveNoiseCeilingProfile: (rpmCap: number, tempWallC: number) =>
+    call(raw.AutoFan.SaveNoiseCeilingProfile(rpmCap, tempWallC), 'AutoFan.SaveNoiseCeilingProfile'),
+  /** 只改“启动时自动应用”的意愿；不改变当前是否生效 */
+  SetCeilingAutoApplyOnBoot: (enabled: boolean) =>
+    call(raw.AutoFan.SetCeilingAutoApplyOnBoot(enabled), 'AutoFan.SetCeilingAutoApplyOnBoot'),
 }
 
 export const NvidiaGpu = {

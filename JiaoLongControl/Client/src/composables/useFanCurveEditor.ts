@@ -276,6 +276,8 @@ export function useFanCurveEditor() {
   }
 
   onMounted(async () => {
+    // 先挂监听再读状态：启动时自动应用的完成通知可能在两次 await 之间到达。
+    window.addEventListener('noise-ceiling-changed', refreshCeilingState)
     if (containerRef.value) {
       resizeObserver = new ResizeObserver((entries) => {
         const entry = entries[0]
@@ -305,6 +307,7 @@ export function useFanCurveEditor() {
 
   onUnmounted(() => {
     resizeObserver?.disconnect()
+    window.removeEventListener('noise-ceiling-changed', refreshCeilingState)
     if (autoSaveTimer) clearTimeout(autoSaveTimer)
   })
 
@@ -528,6 +531,10 @@ export function useFanCurveEditor() {
       ],
     })
 
+    // 后端在主动交还时会同时收回噪音封顶和它的启动自动应用意愿；前端这份快照
+    // 是在下发前拉取的，结束后必须重读，否则两个开关会继续显示旧的“开着”。
+    await configStore.refresh().catch(() => undefined)
+    await refreshCeilingState()
     return !event.steps.some((s) => s.status === 'failed')
   }
 
@@ -568,11 +575,13 @@ export function useFanCurveEditor() {
   // 温度墙(降频)必须先落地, 成功了才允许转速上限生效 —— 反过来会留下一个
   // "风扇被压住、降频还没生效"的窗口, 那正是这个功能最危险的形态。
   // 前端在这里只负责调用与显示, 不自己拼步骤, 也不自己写配置:
-  // 封顶的三个字段由后端落盘, 前端写完必重新拉取(configStore.refresh —— 强制, 见下)。
+  // 封顶相关字段由后端落盘, 前端写完必重新拉取(configStore.refresh —— 强制, 见下)。
   const ceilingEnabled = computed(() => configStore.config?.Fan?.CeilingEnabled ?? false)
+  const ceilingAutoApply = computed(() => configStore.config?.Fan?.CeilingAutoApplyOnBoot ?? false)
   const ceilingRpm = ref(3500)
   const ceilingTemp = ref(88)
   const ceilingBusy = ref(false)
+  const ceilingAutoBusy = ref(false)
   /** 本进程是否真的把 EC 温度墙下发成功; null = 还没读到 */
   const ceilingApplied = ref<boolean | null>(null)
   /** 温度上限可调范围: 与后端 FanSection.CeilingTempWallC 的 ConfigRange + 写入闸门同口径 */
@@ -582,7 +591,7 @@ export function useFanCurveEditor() {
   const CEILING_APPLY_DEBOUNCE_MS = 400
   let ceilingApplyTimer: number | null = null
   /** 一笔下发还没回来; 期间的新值只记成"稍后再跑一次", 不排队 */
-  let ceilingApplyInFlight = false
+  const ceilingApplyInFlight = ref(false)
   let ceilingApplyPending = false
 
   onUnmounted(() => {
@@ -591,7 +600,7 @@ export function useFanCurveEditor() {
 
   /** 有下发在路上或排队中（含 400ms 去抖窗口）。这期间配置回写不得覆盖滑块上的手 */
   const ceilingApplyBusy = () =>
-    ceilingApplyTimer !== null || ceilingApplyInFlight || ceilingApplyPending
+    ceilingApplyTimer !== null || ceilingApplyInFlight.value || ceilingApplyPending
 
   watch(
     () => configStore.config?.Fan,
@@ -628,7 +637,21 @@ export function useFanCurveEditor() {
     return `转速 ≤ ${ceilingRpm.value} RPM，CPU 到 ${ceilingTemp.value}℃ 自动降频`
   })
 
+  const ceilingAutoApplyHint = computed(() =>
+    ceilingAutoApply.value
+      ? `已记住 ${ceilingRpm.value} RPM / ${ceilingTemp.value}℃；LongCore 启动后自动启用（需开启「开机自启」）`
+      : '记住转速和温度上限；开启后，LongCore 启动时自动启用',
+  )
+
+  function ensureFanConfig(): boolean {
+    if (configStore.config?.Fan) return true
+    Message.warning('配置尚未加载，请稍后再试')
+    return false
+  }
+
   async function handleCeilingToggle(newValue: string | number | boolean): Promise<boolean> {
+    if (ceilingAutoBusy.value || ceilingApplyInFlight.value) return false
+    if (!ensureFanConfig()) return false
     const enable = !!newValue
     ceilingBusy.value = true
     try {
@@ -640,7 +663,11 @@ export function useFanCurveEditor() {
       await configStore.refresh()
       await fanStore.refreshCurveService()
       await refreshCeilingState()
-      Message.success(res.Message)
+      if (!enable && ceilingAutoApply.value) {
+        Message.info('当前噪音封顶已关闭；「启动时自动应用」仍开启，下次启动会恢复')
+      } else {
+        Message.success(res.Message)
+      }
       activity.record({
         source: 'user',
         intent: enable ? '启用噪音封顶' : '关闭噪音封顶',
@@ -673,6 +700,66 @@ export function useFanCurveEditor() {
     }
   }
 
+  async function handleCeilingAutoApplyToggle(
+    newValue: string | number | boolean,
+  ): Promise<boolean> {
+    if (ceilingBusy.value || ceilingAutoBusy.value || ceilingApplyInFlight.value) return false
+    if (!ensureFanConfig()) return false
+    const enable = !!newValue
+    ceilingAutoBusy.value = true
+    try {
+      // 开启自动应用时，把界面上还没落盘的滑块值一起记住。当前封顶正在生效时仍走
+      // SetNoiseCeiling 的完整下发，不能用“只写配置”的接口跳过硬件。
+      if (enable) {
+        if (ceilingApplyTimer !== null) {
+          clearTimeout(ceilingApplyTimer)
+          ceilingApplyTimer = null
+        }
+        const fan = configStore.config?.Fan
+        if (
+          fan &&
+          (fan.RpmCap !== ceilingRpm.value || fan.CeilingTempWallC !== ceilingTemp.value)
+        ) {
+          const res = ceilingEnabled.value
+            ? await AutoFanControl.SetNoiseCeiling(true, ceilingRpm.value, ceilingTemp.value)
+            : await AutoFanControl.SaveNoiseCeilingProfile(ceilingRpm.value, ceilingTemp.value)
+          if (!res.Success) throw new Error(res.Message || '记录噪音封顶参数失败')
+          await configStore.refresh()
+        }
+      }
+      const res = await AutoFanControl.SetCeilingAutoApplyOnBoot(enable)
+      if (!res.Success) throw new Error(res.Message || '启动时自动应用设置失败')
+      await configStore.refresh()
+      await refreshCeilingState()
+      activity.record({
+        source: 'user',
+        intent: enable ? '开启噪音封顶启动时自动应用' : '关闭噪音封顶启动时自动应用',
+        requestedValue: enable,
+        outcome: 'applied',
+        reversible: 'b',
+      })
+      return true
+    } catch (error) {
+      Message.error(error instanceof Error ? error.message : '启动时自动应用设置失败')
+      await configStore.refresh().catch(() => undefined)
+      await refreshCeilingState()
+      activity.record({
+        source: 'user',
+        intent: enable ? '开启噪音封顶启动时自动应用' : '关闭噪音封顶启动时自动应用',
+        requestedValue: enable,
+        outcome: 'failed',
+        reversible: 'b',
+      })
+      return false
+    } finally {
+      ceilingAutoBusy.value = false
+      if (ceilingApplyPending) {
+        ceilingApplyPending = false
+        void applyCeilingValues()
+      }
+    }
+  }
+
   /**
    * 滑块停手后下发（模板绑定的是它，不是 applyCeilingValues）。
    *
@@ -681,7 +768,7 @@ export function useFanCurveEditor() {
    * 实测 1.2~1.6 秒，且全程占着宿主 UI 线程）。一次拖动因此会排出几十条事务，
    * 后面的调用等满 8 秒超时 —— 界面就剩一摞"桥接调用超时"（2026-11-02 现场）。
    *
-   * 未启用时只停在界面上，等用户点开关才真正下发 —— 没有"只改数字就悄悄开始封顶"这种暗行为。
+   * 未启用时只把数字记进配置，不打开命令 23、不写 EC —— 没有"只改数字就悄悄开始封顶"这种暗行为。
    */
   function scheduleCeilingApply(): void {
     if (ceilingApplyTimer !== null) clearTimeout(ceilingApplyTimer)
@@ -692,41 +779,55 @@ export function useFanCurveEditor() {
   }
 
   async function applyCeilingValues(): Promise<void> {
-    if (!ceilingEnabled.value) return
     // 开关自己在下发时让一让：否则"关封顶"还在路上，滑块这笔 SetNoiseCeiling(true) 随后执行，
     // 后端会把刚关掉的命令 23 重新打开 —— 用户明明关了，开关又自己亮了。
-    if (ceilingBusy.value || ceilingApplyInFlight) {
+    const fan = configStore.config?.Fan
+    if (!fan) return
+    if (ceilingBusy.value || ceilingAutoBusy.value || ceilingApplyInFlight.value) {
       ceilingApplyPending = true
       return
     }
-    const fan = configStore.config?.Fan
-    if (fan && fan.RpmCap === ceilingRpm.value && fan.CeilingTempWallC === ceilingTemp.value) return
+    if (fan.RpmCap === ceilingRpm.value && fan.CeilingTempWallC === ceilingTemp.value) return
 
-    ceilingApplyInFlight = true
+    ceilingApplyInFlight.value = true
+    const applying = ceilingEnabled.value
     try {
-      const res = await AutoFanControl.SetNoiseCeiling(true, ceilingRpm.value, ceilingTemp.value)
-      if (!res.Success) throw new Error(res.Message || '应用封顶参数失败')
+      const res = applying
+        ? await AutoFanControl.SetNoiseCeiling(true, ceilingRpm.value, ceilingTemp.value)
+        : await AutoFanControl.SaveNoiseCeilingProfile(ceilingRpm.value, ceilingTemp.value)
+      if (!res.Success)
+        throw new Error(res.Message || (applying ? '应用封顶参数失败' : '记录封顶参数失败'))
       // 强制重拉（refresh 而不是 fetchConfig）：fetchConfig 在配置已加载时直接 return，
       // 不刷新的话 ceilingEnabled / ceilingRpm 永远停在旧值 —— 开关就灰着不动。
       await configStore.refresh()
       await refreshCeilingState()
-      Message.success(res.Message || '封顶参数已应用')
+      Message.success(res.Message || (applying ? '封顶参数已应用' : '噪音封顶参数已记录'))
       activity.record({
         source: 'user',
-        intent: '调整噪音封顶参数',
+        intent: applying ? '调整噪音封顶参数' : '记录噪音封顶参数',
         requestedValue: `${ceilingRpm.value} RPM / ${ceilingTemp.value}℃`,
         outcome: 'applied',
         reversible: 'b',
       })
     } catch (error) {
-      Message.error(error instanceof Error ? error.message : '应用封顶参数失败')
+      Message.error(
+        error instanceof Error ? error.message : applying ? '应用封顶参数失败' : '记录封顶参数失败',
+      )
       // 回到后端真实值: 停在没生效的数字上比报错更糟
       await configStore.refresh().catch(() => undefined)
+      // 本次下发还在途时 watch 会跳过配置回写；这里显式把滑块拉回后端值。
+      const actualFan = configStore.config?.Fan
+      // 在途期间又拖了新值（定时器还没到或已记成 pending）时不能回滚，否则 finally
+      // 补发时会把用户的最新值当成「已等于配置」而静默丢掉。
+      if (actualFan && !ceilingApplyPending && ceilingApplyTimer === null) {
+        ceilingRpm.value = actualFan.RpmCap
+        ceilingTemp.value = actualFan.CeilingTempWallC
+      }
       // 后端可能已经整体放弃封顶(_ceilingApplied 清掉、命令 23 关掉)，状态标签必须跟着走，
       // 否则卡片还挂着"生效中"。
       await refreshCeilingState()
     } finally {
-      ceilingApplyInFlight = false
+      ceilingApplyInFlight.value = false
       if (ceilingApplyPending) {
         ceilingApplyPending = false
         void applyCeilingValues()
@@ -790,10 +891,15 @@ export function useFanCurveEditor() {
     ceilingRpm,
     ceilingTemp,
     ceilingBusy,
+    ceilingApplyInFlight,
+    ceilingAutoApply,
+    ceilingAutoBusy,
+    ceilingAutoApplyHint,
     ceilingApplied,
     ceilingHint,
     ceilingTempRange,
     handleCeilingToggle,
+    handleCeilingAutoApplyToggle,
     scheduleCeilingApply,
     applyCeilingValues,
     refreshCeilingState,

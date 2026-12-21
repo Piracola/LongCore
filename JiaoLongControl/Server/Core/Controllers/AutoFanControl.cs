@@ -651,6 +651,9 @@ public class AutoFanControl : IDisposable
             Start();
             Bridge.Instance.UpdateFanCeiling(true, cap, wall);
             _ceilingApplied = true;
+            // 启动时自动应用在后台线程里完成；若界面已经先读到旧的 Enabled=false，这条通知
+            // 会让它重新拉配置与硬件侧 Applied，避免界面一直停在「未启用」的假状态。
+            Bridge.Instance.NotifyWeb("{\"type\":\"noise-ceiling\",\"enabled\":true}");
 
             Logger.Warn($"噪音封顶已启用: 转速 ≤ {cap} RPM, EC 温度墙 {wall}℃ " +
                         "(封顶期间过热兜底仅剩温度墙与 CPU 自带 PROCHOT)");
@@ -663,6 +666,37 @@ public class AutoFanControl : IDisposable
             AbortCeiling();
             return new CommandResult(false, "噪音封顶启用异常: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 封顶未生效时记住一组参数，供下次在界面上开启或启动时自动应用。只写配置，
+    /// 不打开命令 23、不写 EC —— 不能借“保存”之名绕过 SetNoiseCeiling 的安全顺序。
+    /// </summary>
+    public CommandResult SaveNoiseCeilingProfile(int rpmCap, int tempWallC)
+    {
+        if (Bridge.Instance.Config.Fan.CeilingEnabled)
+            return new CommandResult(false, "噪音封顶正在生效，请直接调整参数或先关闭它");
+
+        var cap = Math.Clamp(rpmCap, 1500, 5800);
+        var wall = Math.Clamp(tempWallC, 60, 100);
+        Bridge.Instance.UpdateFanCeilingProfile(
+            cap, wall, Bridge.Instance.Config.Fan.CeilingAutoApplyOnBoot);
+        Logger.Warn($"噪音封顶参数已记录: 转速 ≤ {cap} RPM, EC 温度墙 {wall}℃");
+        return new CommandResult(true, $"已记住噪音封顶参数: 转速 ≤ {cap} RPM, 温度上限 {wall}℃");
+    }
+
+    /// <summary>
+    /// 只改“启动时自动应用”的意愿。方向不论开或关都不当场启用/关闭封顶，当前是否生效
+    /// 仍由 SetNoiseCeiling 管；下次进程启动时 SelfStart 才会按这份记录重新启用。
+    /// </summary>
+    public CommandResult SetCeilingAutoApplyOnBoot(bool enabled)
+    {
+        var fan = Bridge.Instance.Config.Fan;
+        Bridge.Instance.UpdateFanCeilingProfile(fan.RpmCap, fan.CeilingTempWallC, enabled);
+        Logger.Warn(enabled
+            ? $"已记住噪音封顶参数: 转速 ≤ {fan.RpmCap} RPM, EC 温度墙 {fan.CeilingTempWallC}℃；下次启动自动应用"
+            : "已关闭噪音封顶的启动时自动应用");
+        return new CommandResult(true, enabled ? "启动时将自动应用噪音封顶" : "已关闭启动时自动应用");
     }
 
     /// <summary>
@@ -760,16 +794,29 @@ public class AutoFanControl : IDisposable
     /// 不收回的后果是「只封顶不降频」的镜像版: 温度墙还在限性能, 转速却已交给 EC,
     /// 用户看到的是"移除之后反而更卡"。
     /// </summary>
-    internal static void RevokeCeilingOnHandoff()
+    /// <param name="preserveAutoApplyOnBoot">
+    /// 正常退出、崩溃恢复与过温看门狗释放只是在收尾当前接管，保留用户勾选的启动时
+    /// 自动应用；用户主动点「交还 EC」或看板移除则传 false，把这份意愿一并取消，
+    /// 否则下次启动会自动重新接管，推翻用户明确做出的交还。
+    /// </param>
+    internal static void RevokeCeilingOnHandoff(bool preserveAutoApplyOnBoot = false)
     {
-        if (!Bridge.Instance.Config.Fan.CeilingEnabled)
-            return;
+        var fan = Bridge.Instance.Config.Fan;
+        if (fan.CeilingEnabled)
+        {
+            Bridge.Instance.UpdateFanCeiling(false);
+            _ceilingApplied = false;
+            Logger.Warn("已交还 EC 风扇控制, 同步撤销噪音封顶: 转速上限与温度墙一起收回");
+            try { Bridge.Instance.CPU.SetCustomMode(false); }
+            catch { /* 收敛失败不得阻塞交还流程 */ }
+        }
 
-        Bridge.Instance.UpdateFanCeiling(false);
-        _ceilingApplied = false;
-        Logger.Warn("已交还 EC 风扇控制, 同步撤销噪音封顶: 转速上限与温度墙一起收回");
-        try { Bridge.Instance.CPU.SetCustomMode(false); }
-        catch { /* 收敛失败不得阻塞交还流程 */ }
+        if (!preserveAutoApplyOnBoot && Bridge.Instance.Config.Fan.CeilingAutoApplyOnBoot)
+        {
+            Bridge.Instance.UpdateFanCeilingProfile(
+                Bridge.Instance.Config.Fan.RpmCap, Bridge.Instance.Config.Fan.CeilingTempWallC, false);
+            Logger.Warn("用户交还 EC 风扇控制: 已关闭噪音封顶的启动时自动应用");
+        }
     }
 
     /// <summary>
@@ -789,6 +836,14 @@ public class AutoFanControl : IDisposable
         Logger.Warn("启动一致性修正: 风扇已交还 EC, 但噪音封顶仍开着 —— 已清除封顶并关掉自定义功耗子状态");
         try { Bridge.Instance.CPU.SetCustomMode(false); }
         catch { /* 收敛失败不得阻塞启动 */ }
+
+        // Fan.Enabled=false 是用户明确交还的证据；残留的自动应用意愿不能再在下次
+        // 启动反悔。这里顺手清掉，避免本次忽略、下次没有残留封顶时又把它复活。
+        if (fan.CeilingAutoApplyOnBoot)
+        {
+            Bridge.Instance.UpdateFanCeilingProfile(fan.RpmCap, fan.CeilingTempWallC, false);
+            Logger.Warn("启动一致性修正: 已关闭噪音封顶的启动时自动应用");
+        }
     }
 
     /// <summary>
@@ -836,22 +891,45 @@ public class AutoFanControl : IDisposable
                     _lastLoopTickMs = nowMs;
 
                     var fanCfg = Bridge.Instance.Config.Fan;
+
+                    var cpuTempResult = Bridge.Instance.CPU.GetCPUThermometer();
+                    if (!cpuTempResult.Success || cpuTempResult.Data is null)
+                    {
+                        Task.Delay(IntervalMs, token).Wait(token);
+                        continue;
+                    }
+
+                    float rawCpuTemp = Convert.ToSingle(cpuTempResult.Data);
+                    // 读取失败时底层返回 byte.MaxValue(255)。若把它当真实高温送进曲线，会被夹到
+                    // 上限，出现「没有温度数据却把风扇拉满」。0 与 ≥150℃ 同样不可信，本轮不写硬件。
+                    if (!float.IsFinite(rawCpuTemp) || rawCpuTemp <= 0 || rawCpuTemp >= 150)
+                    {
+                        Task.Delay(IntervalMs, token).Wait(token);
+                        continue;
+                    }
+
+                    var gpuTempResult = Bridge.Instance.NvidiaGpu.GetGpuTemperature();
+                    // 读不到独显温度时沿用 GPU 自己的上一次跟踪值, 不要回退成 CPU 温度:
+                    // 本机 CPU 单调 80~86℃, 一旦回退, 只接一路 GPU 风扇也会被 CPU 拽到高转速,
+                    // 与"各自跟随自己温度"的设计相互抵消。(实测日志中该分支从未触发。)
+                    float rawGpuTemp = ServoEnabled
+                        ? GetServoTemp(FanType.GPU)
+                        : GetReleaseTemp(FanType.GPU);
+                    if (gpuTempResult.Success && gpuTempResult.Data is not null)
+                    {
+                        var gpuReading = Convert.ToSingle(gpuTempResult.Data);
+                        if (float.IsFinite(gpuReading) && gpuReading > 0 && gpuReading < 150)
+                            rawGpuTemp = gpuReading;
+                    }
+
+                    // 放到温度校验之后：本轮因无效读数跳过时，不能先把新配置指纹记成已消费；
+                    // 否则下一个有效读数那拍收不到 configChanged，用户的曲线修改要等下一次温度变化才生效。
                     // 配置热改(曲线页拖动即存盘)必须当拍生效 —— 见 ProcessAndApplyFanSpeed 的
                     // configChanged 分支。指纹只覆盖控制律真正用到的项, 改日志级别之类不会触发。
                     var fingerprint = FanConfigFingerprint();
                     var configChanged = !string.Equals(
                         fingerprint, _lastFanConfigFingerprint, StringComparison.Ordinal);
                     _lastFanConfigFingerprint = fingerprint;
-
-                    float rawCpuTemp = Convert.ToSingle(Bridge.Instance.CPU.GetCPUThermometer().Data);
-
-                    var gpuTempResult = Bridge.Instance.NvidiaGpu.GetGpuTemperature();
-                    // 读不到独显温度时沿用 GPU 自己的上一次跟踪值, 不要回退成 CPU 温度:
-                    // 本机 CPU 单调 80~86℃, 一旦回退, 只接一路 GPU 风扇也会被 CPU 拽到高转速,
-                    // 与"各自跟随自己温度"的设计相互抵消。(实测日志中该分支从未触发。)
-                    float rawGpuTemp = gpuTempResult.Success
-                        ? Convert.ToSingle(gpuTempResult.Data)
-                        : (ServoEnabled ? GetServoTemp(FanType.GPU) : GetReleaseTemp(FanType.GPU));
 
                     if (ServoEnabled)
                     {

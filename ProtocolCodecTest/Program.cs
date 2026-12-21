@@ -3,6 +3,7 @@
 // 运行: dotnet run --project ProtocolCodecTest   退出码 0=全过 / 1=有失败
 using JiaoLongControl.Server.Core.Models;
 using JiaoLongControl.Server.Core.Services;
+using JiaoLongControl.Server.Core.Utils;
 
 var failures = new List<string>();
 var passed = 0;
@@ -106,6 +107,24 @@ Check("温度墙 0 拒绝", !SmuWriteGate.TryValidate("TempLimitMp1", 0, out _))
 Check("CO +1 拒绝", !SmuWriteGate.TryValidate("CurveOptimizerAll", 1, out _));
 Check("CO -20 放行", SmuWriteGate.TryValidate("CurveOptimizerAll", -20, out _));
 Check("未知键拒绝", !SmuWriteGate.TryValidate("NotAKey", 1, out _));
+
+Console.WriteLine("== CPU 电压解码（WMI CurrentVoltage） ==");
+Check("低字节 0x6C = 10.8V", CpuVoltageCodec.DecodeWmiCurrentVoltage(0x6C) == 10.8);
+Check("高字节 0x6C80 = 10.8V", CpuVoltageCodec.DecodeWmiCurrentVoltage(0x6C80) == 10.8);
+Check("0 表示无效", CpuVoltageCodec.DecodeWmiCurrentVoltage(0) == 0);
+Check("bit7 置位但高字节为 0 → 无效", CpuVoltageCodec.DecodeWmiCurrentVoltage(0x80) == 0);
+
+Console.WriteLine("== 噪音封顶启动策略 ==");
+var normalExit = StartupCeilingPolicy.Evaluate(false, false, true, true);
+Check("正常退出后：按保存的参数自动应用", !normalExit.ClearStaleHandoff && normalExit.ApplySavedCeiling);
+var resume = StartupCeilingPolicy.Evaluate(true, false, true, true);
+Check("睡眠恢复：不重放自动应用", !resume.ClearStaleHandoff && !resume.ApplySavedCeiling);
+var handedBack = StartupCeilingPolicy.Evaluate(false, true, false, true);
+Check("用户已交还 EC：清残留封顶，不自动应用", handedBack.ClearStaleHandoff && !handedBack.ApplySavedCeiling);
+var optedInAfterHandoff = StartupCeilingPolicy.Evaluate(false, false, false, true);
+Check("交还后又主动开启自动应用：启动时应用", !optedInAfterHandoff.ClearStaleHandoff && optedInAfterHandoff.ApplySavedCeiling);
+var off = StartupCeilingPolicy.Evaluate(false, false, true, false);
+Check("未勾选自动应用：不应用", !off.ClearStaleHandoff && !off.ApplySavedCeiling);
 
 Console.WriteLine();
 Console.WriteLine($"通过 {passed} 项, 失败 {failures.Count} 项");

@@ -65,6 +65,8 @@ function onWebViewMessage(e: MessageEvent) {
     // 用户看到「生效中」，实际转速上限和降频都已经收回去了。
     if (type === 'noise-ceiling') {
       configStore.refresh()
+      // 封顶页的 Applied 是本进程内的独立查询，不在 config 里；通知它重新读一次。
+      window.dispatchEvent(new Event('noise-ceiling-changed'))
       return
     }
     // Fn / 固件档位变化：任意页面都要同步胶囊，不能只挂在首页

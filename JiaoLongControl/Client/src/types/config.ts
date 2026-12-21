@@ -63,6 +63,8 @@ export interface FanSectionType {
   RpmCap: number
   /** 温度上限 (℃, 60~100): 噪音封顶启用后 CPU 达到该温度由 EC 降频压温 */
   CeilingTempWallC: number
+  /** 启动时自动应用噪音封顶: 记住转速与温度上限, LongCore 启动后自动重新启用 */
+  CeilingAutoApplyOnBoot: boolean
   CpuFanCurve: FanPoint[]
   GpuFanCurve: FanPoint[]
 }

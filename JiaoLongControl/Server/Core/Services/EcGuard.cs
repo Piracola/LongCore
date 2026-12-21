@@ -131,7 +131,7 @@ public static class EcGuard
             var fan = Interop.Bridge.Instance.Fan;
             if (fan.IsInitialized)
             {
-                fan.RemoveFanSpeed();
+                fan.RemoveFanSpeedPreservingAutoApply();
                 Logger.Warn("EC 护栏: 风扇自动模式已恢复");
             }
             else

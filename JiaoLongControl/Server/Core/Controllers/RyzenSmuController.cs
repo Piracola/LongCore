@@ -552,10 +552,12 @@ public class RyzenSmuController : PawnIO
         try
         {
             double ppt = 0;
-            double tdc = 0;
-            double edc = 0;
+            double? tdc = null;
+            double? edc = null;
             double temp = 0;
             double freq = 0;
+            double coreFreq = 0;
+            double busFreq = 0;
             int usage = 0;
             try
             {
@@ -585,8 +587,13 @@ public class RyzenSmuController : PawnIO
                             case LibreHardwareMonitor.Hardware.SensorType.Power:
                                 if (sensor.Name.Contains("Package") && ppt == 0)
                                     ppt = Math.Round(val, 1);
-                                if (sensor.Name.Contains("Core") && tdc == 0)
+                                break;
+
+                            case LibreHardwareMonitor.Hardware.SensorType.Current:
+                                if (tdc == null && sensor.Name.Contains("TDC"))
                                     tdc = Math.Round(val, 1);
+                                else if (edc == null && sensor.Name.Contains("EDC"))
+                                    edc = Math.Round(val, 1);
                                 break;
 
                             case LibreHardwareMonitor.Hardware.SensorType.Temperature:
@@ -598,8 +605,10 @@ public class RyzenSmuController : PawnIO
                                 break;
 
                             case LibreHardwareMonitor.Hardware.SensorType.Frequency:
-                                if (sensor.Name.Contains("Core #1") || sensor.Name.Contains("Bus Speed"))
-                                    freq = Math.Round(val, 0);
+                                if (sensor.Name.Contains("Core #1"))
+                                    coreFreq = Math.Round(val, 0);
+                                else if (sensor.Name.Contains("Bus Speed"))
+                                    busFreq = Math.Round(val, 0);
                                 break;
 
                             case LibreHardwareMonitor.Hardware.SensorType.Load:
@@ -609,8 +618,9 @@ public class RyzenSmuController : PawnIO
                         }
                     }
 
-                    if (tdc > 0)
-                        edc = Math.Round(tdc * 1.3, 1);
+                    // 优先用真实核心频率；只有 Core #1 读不到时才退回总线频率，
+                    // 不再让后遍历到的 Bus Speed 覆盖已经读到的核心频率。
+                    freq = coreFreq > 0 ? coreFreq : busFreq;
 
                     break;
                 }
