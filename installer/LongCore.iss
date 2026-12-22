@@ -20,9 +20,12 @@ DefaultGroupName=LongCore
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ; EC/驱动访问需要管理员
 PrivilegesRequired=admin
-; 与 App.xaml.cs 的互斥体联动: 安装/升级时提示关闭运行中的实例
+; 与 App.xaml.cs 的互斥体联动: 安装器在 InitializeSetup 里先自动结束 LongCore,
+; 这里留给卸载器拦截运行中的实例
 AppMutex=LongCore_Main_Instance
-CloseApplications=yes
+; LongCore 是托盘程序, WM_CLOSE 会被拦成最小化到托盘, Inno 的 Restart Manager 关不掉它。
+; 改用 [Code] 里的 --quit 优雅退出, 无响应再 taskkill
+CloseApplications=no
 RestartApplications=no
 SetupIconFile=..\JiaoLongControl\Server\Resources\Icons\app.ico
 Compression=lzma2/max
@@ -73,6 +76,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 const
     AppMutexName = 'LongCore_Main_Instance';
     DriverService = 'JiaoLongDriver64';
+    AppUninstallKey = '{D4A7C921-6B3E-4F8A-9C1D-2E5B7A8F0C63}_is1';
 
 // .NET 10 Desktop Runtime 检测: 共享框架版本表里存在 10.x 项即视为已安装
 function DotNet10Installed(): Boolean;
@@ -115,6 +119,81 @@ begin
         Result := rc;
 end;
 
+// InitializeSetup 阶段向导还没创建, 不能用 {app}(会报 expanded before initialized)。
+// 从安装器自己写入的卸载键读安装目录, 读不到就退回默认安装目录。
+// 只信 HKLM(管理员可写); HKCU 普通用户可写, 不能拿它当提权后的执行路径。
+function InstalledAppDir(): String;
+var
+    key, p: String;
+begin
+    key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\' + AppUninstallKey;
+    p := '';
+    if not RegQueryStringValue(HKLM64, key, 'InstallLocation', p) then
+        if not RegQueryStringValue(HKLM32, key, 'InstallLocation', p) then
+            p := ExpandConstant('{autopf}\LongCore');
+    if p = '' then
+        p := ExpandConstant('{autopf}\LongCore');
+    Result := RemoveBackslashUnlessRoot(p);
+end;
+
+// 结束正在运行的 LongCore: 先发 --quit 让它优雅退出(走 EcGuard 恢复 + 驱动卸载),
+// 无响应再 taskkill。返回 True 表示互斥体已消失, 可以继续安装。
+function CloseRunningLongCore(): Boolean;
+var
+    i, rc: Integer;
+    quitExe: String;
+begin
+    Result := False;
+    quitExe := InstalledAppDir() + '\{#MyAppExeName}';
+    if FileExists(quitExe) then
+    begin
+        Log('LongCore 正在运行, 请求优雅退出: ' + quitExe + ' --quit');
+        // 不等 --quit 自身退出: 它只负责发退出信号, 真正等的是主实例互斥体释放
+        if Exec(quitExe, '--quit', '', SW_HIDE, ewNoWait, rc) then
+            for i := 1 to 60 do
+            begin
+                if not CheckForMutexes(AppMutexName) then
+                begin
+                    Result := True;
+                    exit;
+                end;
+                Sleep(500);
+            end;
+    end;
+
+    Log('LongCore 未响应退出请求, 强制结束');
+    RunAndWait(ExpandConstant('{cmd}'), '/c taskkill /IM {#MyAppExeName} /F >nul 2>&1');
+    for i := 1 to 20 do
+    begin
+        if not CheckForMutexes(AppMutexName) then
+        begin
+            Result := True;
+            exit;
+        end;
+        Sleep(500);
+    end;
+    Result := not CheckForMutexes(AppMutexName);
+end;
+
+// 安装器一启动就自动结束 LongCore。必须在 AppMutex 检查之前:
+// Inno 是在 InitializeSetup 返回之后才校验 [Setup] 的 AppMutex 的。
+function InitializeSetup(): Boolean;
+begin
+    Result := True;
+    if not CheckForMutexes(AppMutexName) then
+        exit;
+    Log('安装程序启动: 检测到 LongCore 正在运行, 自动结束');
+    if CloseRunningLongCore() then
+        Log('LongCore 已退出')
+    else
+    begin
+        MsgBox('检测到 LongCore 正在运行, 但自动结束失败。' + #13#10 + #13#10 +
+               '请在任务管理器中结束 LongCore.exe, 或重启电脑后再运行安装程序。',
+               mbError, MB_OK);
+        Result := False;
+    end;
+end;
+
 // 用 sc query 的输出判断驱动是否仍在运行, 避免声明一堆服务 API
 function DriverServiceRunning(): Boolean;
 var
@@ -134,40 +213,18 @@ end;
 
 // Inno 生命周期: 文件复制之前
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-    i: Integer;
-    quitExe: String;
 begin
     Result := '';
 
-    // 1) 请正在运行的实例优雅退出(走 EcGuard 恢复 + 驱动卸载), 绝不直接强杀
-    quitExe := ExpandConstant('{app}\{#MyAppExeName}');
-    if FileExists(quitExe) and CheckForMutexes(AppMutexName) then
+    // 1) 安装前再确认一次(向导期间用户可能又打开了 LongCore): 同样自动结束
+    if CheckForMutexes(AppMutexName) then
     begin
-        Log('LongCore 正在运行, 请求优雅退出(--quit)');
-        RunAndWait(quitExe, '--quit');
-        for i := 1 to 30 do
+        Log('安装前检测到 LongCore 正在运行, 自动结束');
+        if not CloseRunningLongCore() then
         begin
-            if not CheckForMutexes(AppMutexName) then
-                break;
-            Sleep(500);
-        end;
-        if CheckForMutexes(AppMutexName) then
-        begin
-            if MsgBox('旧版本 LongCore 没有响应退出请求(可能已卡死)。' + #13#10 + #13#10 +
-                      '强制结束它并继续安装吗?' + #13#10 +
-                      '(若安装后程序无法启动, 请先重启电脑再重装)',
-                      mbConfirmation, MB_YESNO) = IDYES then
-            begin
-                RunAndWait(ExpandConstant('{cmd}'), '/c taskkill /IM {#MyAppExeName} /F');
-                Sleep(1500);
-            end;
-            if CheckForMutexes(AppMutexName) then
-            begin
-                Result := '旧版本 LongCore 仍在运行, 无法继续安装。' + #13#10 +
-                          '请在任务管理器里结束 LongCore.exe, 或重启电脑后重新运行安装程序。';
-                exit;
-            end;
+            Result := '旧版本 LongCore 仍在运行, 无法继续安装。' + #13#10 +
+                      '请在任务管理器里结束 LongCore.exe, 或重启电脑后重新运行安装程序。';
+            exit;
         end;
     end;
 
