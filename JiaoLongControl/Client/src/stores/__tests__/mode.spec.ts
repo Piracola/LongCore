@@ -261,20 +261,34 @@ describe('模式三分离 store', () => {
   })
 
   it('followFirmware：无观察档位时只关命令 23 覆盖，不猜档位', async () => {
-    mocks.get.mockResolvedValue(fail())
+    // 写后回读成功（固件报游戏档、自定义已关）才算成功
+    mocks.get.mockResolvedValue(ok(SystemPerMode.BalanceMode))
     mocks.setCustomMode.mockResolvedValue(ok(null))
     const store = useModeStore()
 
     expect(await store.followFirmware()).toBe(true)
     expect(mocks.setCustomMode).toHaveBeenCalledWith(false)
     expect(mocks.set).not.toHaveBeenCalled()
-    expect(store.observedState).toBe('error')
+    expect(store.observedState).toBe('ok')
+  })
+
+  it('followFirmware：命令被接受但回读未确认 → 不报成功（虚假成功防线）', async () => {
+    // 旧逻辑无条件记 applied 并返回 true：命令 23 其实没关掉、温度墙还在时，
+    // 界面照样显示「已回到固件档位」。回读本身失败就必须按未确认处理。
+    mocks.get.mockResolvedValue(fail('WMI 超时'))
+    mocks.setCustomMode.mockResolvedValue(ok(null))
+    const store = useModeStore()
+
+    expect(await store.followFirmware()).toBe(false)
+    expect(mocks.setCustomMode).toHaveBeenCalledWith(false)
+    expect(store.lastError).not.toBeNull()
+    expect(useActivityStore().recent[0]?.outcome).toBe('accepted')
   })
 
   it('followFirmware：封顶开着时不直接关命令 23，先走封顶关闭路径', async () => {
     // 关命令 23 会让 EC 温度墙一起失效。直接关就是「墙上限没了、配置还说封顶开着」，
     // 卡片会一直写着生效中。必须交给封顶自己的关闭路径（它撤上限、落盘、再关 23）。
-    mocks.get.mockResolvedValue(fail())
+    mocks.get.mockResolvedValue(ok(SystemPerMode.BalanceMode))
     mocks.getCeiling.mockResolvedValue(
       ok({ Enabled: true, Applied: true, RpmCap: 3000, TempWallC: 85 }),
     )

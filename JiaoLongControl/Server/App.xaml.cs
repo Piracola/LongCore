@@ -123,8 +123,8 @@ namespace JiaoLongControl.Server
                 }
             });
 
-            // 过温看门狗(L3 保护): CPU ≥98℃ 持续 10s 强制风扇最大转速, 回落 92℃ 持续 30s 后
-            // 显式交还 EC 自动温控(只拉满不释放会让看门狗自身变成风险源)
+            // 过温看门狗(L3 保护): CPU ≥98℃ 持续 10s 只降功耗(关睿频 + 自定义功耗开着时下调温度墙),
+            // 回落 92℃ 持续 30s 后恢复触发前的功耗设置。风扇转速一律不动(机主 2026-12-25 决定)
             Core.Services.ThermalWatchdog.Start();
 
             Task.Run(async () =>
@@ -303,10 +303,23 @@ namespace JiaoLongControl.Server
             try
             {
                 Core.Services.EcGuard.MarkProcessExiting();
+                Core.Services.ThermalWatchdog.Stop();
+
+                // --quit 与第二实例路径不该为了"清理"去构造 Bridge: 首次访问会加载 EC 驱动、
+                // 写 EC 0x1060, 退出时还会停止并删除与官方控制中心共用的驱动服务。
+                if (!Bridge.IsCreated)
+                    return;
+
+                // 先停控制循环再交还 EC: 反过来控制循环下一拍会把手动掩码写回来。
+                // 停不下来就不交还: 交还了也会被下一拍把掩码写回去, 白写一次 EC。
+                // 证据文件留着, 下次启动由 EcGuard 再救一次。
+                var stopped = Bridge.Instance.AutoFan.Stop();
+                if (!stopped.Success)
+                    Logger.Error($"退出清理: 控制循环未停止({stopped.Message}), 跳过交还 EC 以免掩码被写回");
                 // 仅在手动风扇仍接管 EC 时恢复自动模式, 避免每次退出都无谓写 EC
-                if (Core.Services.EcGuard.IsEngaged)
+                else if (Core.Services.EcGuard.IsEngaged)
                     Bridge.Instance.Fan.RemoveFanSpeedPreservingAutoApply();
-                Bridge.Instance.Dispose();
+                Bridge.DisposeIfCreated();
             }
             catch (Exception ex)
             {

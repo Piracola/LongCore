@@ -334,7 +334,7 @@ async function handleReset() {
                   <span class="text-gray-300 flex items-center gap-1">
                     CPU 温度墙
                     <InfoHint
-                      text="触发降频前的最高核心温度。撞墙即降频；应用内看门狗在 98℃/10s 会强制风扇拉满，早于温度墙动作。"
+                      text="触发降频前的最高核心温度。撞墙即降频；应用内看门狗在 98℃/10s 只降功耗（关睿频）压温度，不会拉高风扇转速。"
                     />
                     <span v-if="ceilingActive" class="text-[10px] text-gray-400">
                       （噪音封顶接管，实际 {{ ceilingTempValue }} °C）

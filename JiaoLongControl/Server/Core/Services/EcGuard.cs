@@ -53,11 +53,10 @@ public static class EcGuard
         {
             if (_exiting)
                 return;
+            // 已接管时直接返回: 心跳由 5 秒定时器负责。旧实现在这里也写一次文件,
+            // 于是控制环每写一次风扇转速就多一次磁盘写(两路风扇 = 每秒最多 2 次)。
             if (_engaged)
-            {
-                TouchStateFile();
                 return;
-            }
 
             _engaged = true;
             WriteStateFile();
@@ -114,13 +113,15 @@ public static class EcGuard
         }
 
         var age = DateTime.UtcNow - state.HeartbeatUtc;
-        var sameProcessStillAlive = state.Pid == Environment.ProcessId && age < StaleThreshold;
-        if (sameProcessStillAlive)
+
+        // 本进程自己刚写过心跳: 不动 EC。
+        if (state.Pid == Environment.ProcessId && age >= TimeSpan.Zero && age < StaleThreshold)
             return;
 
-        if (age < StaleThreshold)
+        // 只看时间会把"崩溃后 20 秒内重启"误判成活跃实例, 手动模式于是继续留在 EC 里没人管;
+        // 系统时钟回拨(age 为负)同理。必须确认那个 Pid 真的还在跑。
+        if (age < StaleThreshold && IsProcessAlive(state.Pid))
         {
-            // 心跳未过期 → 可能是另一个实例正在接管, 不动 EC
             Logger.Info($"EC 护栏: 检测到活跃心跳(Pid={state.Pid}, {age.TotalSeconds:F0}s), 跳过恢复");
             return;
         }
@@ -131,7 +132,15 @@ public static class EcGuard
             var fan = Interop.Bridge.Instance.Fan;
             if (fan.IsInitialized)
             {
-                fan.RemoveFanSpeedPreservingAutoApply();
+                // 交还失败时**必须留着证据文件**: Blding64 交还失败不会调用 NoteReleased(),
+                // 下面再无条件删一次就等于把"下次启动再救一次"的机会抹掉,
+                // 手动掩码会永远留在 EC 里没人管。
+                var handed = fan.RemoveFanSpeedPreservingAutoApply();
+                if (!handed.Success)
+                {
+                    Logger.Error($"EC 护栏: 交还 EC 失败({handed.Message}), 保留证据文件, 下次启动重试");
+                    return;
+                }
                 Logger.Warn("EC 护栏: 风扇自动模式已恢复");
             }
             else
@@ -149,6 +158,23 @@ public static class EcGuard
         lock (Lock)
         {
             TryDeleteStateFile();
+        }
+    }
+
+    /// <summary>心跳里记的进程是否还在跑。查不到(不存在或无权限)一律按已死处理, 宁可多恢复一次。</summary>
+    private static bool IsProcessAlive(int pid)
+    {
+        if (pid <= 0)
+            return false;
+
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch
+        {
+            return false;
         }
     }
 

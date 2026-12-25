@@ -90,33 +90,70 @@ public class PowerController
 
     public CommandResult GetCPUMaxFrequency()
     {
-        var result = RunPowerCfgWithOutput("/query SCHEME_CURRENT SUB_PROCESSOR PROCFREQMAX");
-        if (!result.Success)
-        {
-            return new CommandResult(false, result.Message);
-        }
+        if (!TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PROCFREQMAX", out var ac, out var dc, out var error))
+            return new CommandResult(false, error);
 
-        if (!TryParseLastTwoHex((string)result.Data!, out var ac, out var dc))
-            return new CommandResult(false, "解析失败");
-
-        return new CommandResult(true, "ok", (ac, dc));
+        // Data 必须是**带名字的属性**。值元组只有字段, 而 System.Text.Json 默认不序列化字段 ——
+        // 真机回给前端的是 {}, 前端却按 { ac, dc } 取值, 于是看板里「最大频率上限」「关闭睿频」
+        // 两行永远读不到(单测与截图脚本的 mock 返回 { ac, dc }, 才是绿的)。
+        return new CommandResult(true, "ok", new { ac, dc });
     }
 
     public CommandResult GetTurboEnabled()
     {
-        var result = RunPowerCfgWithOutput("/query SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE");
+        if (!TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE", out var acVal, out var dcVal, out var error))
+            return new CommandResult(false, error);
+
+        return new CommandResult(true, "ok", new { ac = acVal != 0, dc = dcVal != 0 });
+    }
+
+    /// <summary>进程内读睿频原始模式值(PERFBOOSTMODE: 0=关 1=高效 2=激进), 供看门狗按原值分侧恢复。</summary>
+    internal bool TryGetTurboModes(out uint ac, out uint dc)
+        => TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE", out ac, out dc, out _);
+
+    /// <summary>
+    /// 按侧写睿频模式。看门狗释放时按触发前的原值恢复 —— 直接调 EnableTurbo 会把两侧
+    /// 一律写成 2, 把"AC 开 / 电池关"或"高效(1)"悄悄改掉。
+    /// </summary>
+    internal CommandResult SetTurboModes(uint acMode, uint dcMode)
+    {
+        var commands = new[]
+        {
+            "/attributes SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 -ATTRIB_HIDE",
+            $"/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE {acMode}",
+            $"/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE {dcMode}",
+            "/setactive SCHEME_CURRENT"
+        };
+        foreach (var cmd in commands)
+        {
+            var result = RunPowerCfg(cmd);
+            if (!result.Success)
+                return result;
+        }
+        return new CommandResult(true, "睿频模式已按原值恢复");
+    }
+
+    /// <summary>跑一次 powercfg 查询并解析末尾两个十六进制值(AC/DC); 失败原因走 <paramref name="error"/>。</summary>
+    private bool TryQueryHexPair(string arguments, out uint ac, out uint dc, out string error)
+    {
+        ac = 0;
+        dc = 0;
+
+        var result = RunPowerCfgWithOutput(arguments);
         if (!result.Success)
-            return new CommandResult(false, result.Message);
+        {
+            error = result.Message;
+            return false;
+        }
 
-        // 与上面 GetTurboEnabled 的姊妹分支保持同一写法: result.Success 为真即代表 Data 有值。
-        if (!TryParseLastTwoHex((string)result.Data!, out var acVal, out var dcVal))
-            return new CommandResult(false, "解析失败");
+        if (!TryParseLastTwoHex((string)result.Data!, out ac, out dc))
+        {
+            error = "解析失败";
+            return false;
+        }
 
-        return new CommandResult(
-            true,
-            "ok",
-            (acVal != 0, dcVal != 0)
-        );
+        error = string.Empty;
+        return true;
     }
 
     private CommandResult RunPowerCfg(string arguments)

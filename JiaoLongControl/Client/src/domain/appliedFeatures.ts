@@ -91,6 +91,16 @@ export type RemovalStep =
       value: number | string | boolean
       label: string
     }
+  | {
+      /**
+       * 走 store 的安全路径（不是裸桥接调用）。
+       * 当前唯一一例：关命令 23 之前必须先撤噪音封顶 —— 裸调 CPU.SetCustomMode(false)
+       * 会把 EC 温度墙一起关掉，而配置与卡片还写着「封顶生效中」。
+       */
+      kind: 'store'
+      action: 'mode.followFirmware'
+      label: string
+    }
 
 export interface AppliedFeature {
   id: string
@@ -142,10 +152,11 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
     observedRule: { kind: 'truthy' },
     removal: [
       {
-        kind: 'bridge',
-        method: 'CPU.SetCustomMode',
-        args: [false],
-        label: '关闭自定义功耗覆盖（交还固件档位）',
+        // 不能裸调 CPU.SetCustomMode(false)：关命令 23 会让 EC 温度墙一起失效，
+        // 封顶开着时那等于「墙上限没了、配置与卡片还写着生效中」。
+        kind: 'store',
+        action: 'mode.followFirmware',
+        label: '关闭自定义功耗覆盖（封顶开着时先撤回封顶，再关命令 23）',
       },
     ],
     removalConfirm: 'readback',

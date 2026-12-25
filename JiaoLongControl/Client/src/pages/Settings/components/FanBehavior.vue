@@ -9,7 +9,7 @@ onMounted(() => configStore.fetchConfig())
 const fan = computed(() => configStore.config?.Fan)
 
 /**
- * 两个温度跟踪时间常数与不灵敏带的可选档位。
+ * 两个温度跟踪时间常数的可选档位。
  * 数值本身就是设计参数, 因此这里不做换算 —— 显示"5 秒"比显示"响应速度 3 档"更能解释现象。
  */
 const attackOptions: Array<{ value: number; label: string }> = [
@@ -26,16 +26,8 @@ const releaseOptions: Array<{ value: number; label: string }> = [
   { value: 300, label: '5 分钟' },
 ]
 
-const hysteresisOptions: Array<{ value: number; label: string }> = [
-  { value: 0, label: '关闭' },
-  { value: 3, label: '3 ℃' },
-  { value: 5, label: '5 ℃' },
-  { value: 8, label: '8 ℃' },
-]
-
 const currentAttack = computed(() => fan.value?.TempAttackS ?? 5)
 const currentRelease = computed(() => fan.value?.TempReleaseS ?? 60)
-const currentHysteresis = computed(() => fan.value?.TempHysteresisC ?? 5)
 
 const attackHint = computed(() => {
   const v = currentAttack.value
@@ -53,20 +45,7 @@ const releaseHint = computed(() => {
   return '基本只在温度大幅回落后才降速'
 })
 
-const hysteresisHint = computed(() => {
-  const v = currentHysteresis.value
-  if (v === 0) return '只要温度有一点变化就调整转速，最容易听到转速反复变化'
-  if (v <= 3) return '较灵敏，小幅度温度波动仍会引起调整'
-  // 带宽是不对称的: 升速门槛 ≈ 0.6×, 降速门槛 ≈ 1.6×(见 JiaoLongConfig.FanSection 注释)
-  if (v <= 5)
-    return `推荐。升温约 ${Math.round(v * 0.6)} ℃ 才加速，降温要回落约 ${Math.round(v * 1.6)} ℃ 才减速`
-  return '最不易察觉转速变化，但风扇对温度的反应也最迟钝'
-})
-
-function pick(
-  field: 'TempAttackS' | 'TempReleaseS' | 'TempHysteresisC' | 'NoiseTolerance',
-  value: number,
-) {
+function pick(field: 'TempAttackS' | 'TempReleaseS' | 'NoiseTolerance', value: number) {
   if (!configStore.config || configStore.config.Fan[field] === value) return
   configStore.config.Fan[field] = value
   configStore.debouncedSave()
@@ -88,7 +67,8 @@ function pickServo(value: boolean) {
 /**
  * 噪音忍耐度三档。它同时移动三件事: 曲线整体缩放、不灵敏带宽度、安全下限阈值 ——
  * 只挪其中一个无效(离线重放: 单挪不灵敏带几乎不改变响度, 只改变写入次数)。
- * 档位优先于上面三个手动旋钮: 选了档位后它们随之联动, 因此这里不重复暴露数值。
+ * 不灵敏带宽度**只由这一档决定**(AutoFanControl.RiseGateC/FallGateC 读的是档位表,
+ * 不读配置里的 TempHysteresisC), 所以本页不再暴露那个改了也不生效的旋钮。
  */
 const noiseOptions: Array<{ value: number; label: string; hint: string }> = [
   { value: 0, label: '安静', hint: '转速整体更低、变化更少，温度会略高一些' },
@@ -190,26 +170,6 @@ function pickNoise(value: number) {
           class="seg-opt px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
           :class="currentRelease === opt.value ? 'seg-selected' : 'text-muted hover:text-ink'"
           @click="pick('TempReleaseS', opt.value)"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-    </template>
-  </setting-card-component>
-
-  <setting-card-component
-    v-if="!servoOn"
-    title="温度不灵敏范围"
-    :description="hysteresisHint + '。两个方向的门槛不同：升温更容易触发调整。'"
-  >
-    <template #extra>
-      <div class="seg-group">
-        <button
-          v-for="opt in hysteresisOptions"
-          :key="opt.value"
-          class="seg-opt px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-          :class="currentHysteresis === opt.value ? 'seg-selected' : 'text-muted hover:text-ink'"
-          @click="pick('TempHysteresisC', opt.value)"
         >
           {{ opt.label }}
         </button>

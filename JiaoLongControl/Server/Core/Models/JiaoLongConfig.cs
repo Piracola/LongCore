@@ -24,7 +24,7 @@ public class SafetySection
     [ConfigComment("硬件写入闸门: 校验命令白名单/取值范围/写入频率。误拦截时置 false 紧急放行(仅保留日志)")]
     public bool WriteGateEnabled { get; set; } = true;
 
-    [ConfigComment("过温看门狗: CPU 达到触发温度并持续指定秒数时强制风扇最大转速, 回落后交还 EC 自动温控。建议保持开启")]
+    [ConfigComment("过温看门狗: CPU 达到触发温度并持续指定秒数时只降功耗(关闭睿频; 自定义功耗开着时下调温度墙), 不拉风扇转速; 回落后恢复触发前的功耗设置。建议保持开启")]
     public bool ThermalWatchdogEnabled { get; set; } = true;
 
     [ConfigComment("过温看门狗触发温度 (℃)")]
@@ -35,7 +35,7 @@ public class SafetySection
     [ConfigRange(3, 60)]
     public int ThermalWatchdogSustainS { get; set; } = 10;
 
-    [ConfigComment("释放温度 (℃): 回落到该值并持续释放秒数后, 交还 EC 自动温控")]
+    [ConfigComment("释放温度 (℃): 回落到该值并持续释放秒数后, 恢复触发前的功耗设置(睿频与温度墙)")]
     [ConfigRange(60, 100)]
     public int ThermalWatchdogReleaseC { get; set; } = 92;
 
@@ -230,7 +230,7 @@ public class FanSection
     // ── 噪音封顶 (2026-11-01) ────────────────────────────────────────
     // 一个开关管两件事, 而且必须同生同死:
     //   1) 转速上限 —— 控制循环所有写硬件的出口都过 ApplyCeiling, 连安全下限表
-    //      (88~95℃ 那张硬地板)与被看门狗拉满的那一次写入也一样。用户选的是"绝对封顶":
+    //      (88~95℃ 那张硬地板)也一样(看门狗自 2026-12-25 起不再写风扇)。用户选的是"绝对封顶":
     //      宁可让降频去压温度, 也不让风扇冲破上限把噪音顶起来。
     //   2) 温度上限 —— 把 EC 温度墙压到 CeilingTempWallC。我们只下发一次, 到点降频与
     //      回落恢复都由 EC 自己做, 不下动态命令。它依附于命令 23(自定义功耗子状态):

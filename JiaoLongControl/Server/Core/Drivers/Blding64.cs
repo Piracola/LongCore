@@ -114,15 +114,47 @@ public class Blding64 : IDisposable
         }
     }
 
+    /// <summary>实测机型的 EC 芯片 ID(MRID6 板型)。不匹配时风扇寄存器布局未知, 拒绝写入。</summary>
+    private const byte ExpectedEcChipId = 0x55;
+
+    private bool _ecChipVerified;
+    private byte _ecChipId;
+
     private void EC_init()
     {
-        byte EC_CHIP_ID1 = EC_RAM_READ(0x2000);
-        if (EC_CHIP_ID1 == 0x55)
+        if (!EC_RAM_READ(0x2000, out byte EC_CHIP_ID1))
+            return;
+
+        if (EC_CHIP_ID1 == ExpectedEcChipId)
         {
-            byte val = EC_RAM_READ(0x1060);
-            val = (byte)(val | 0x80);
-            EC_RAM_WRITE(0x1060, val);
+            if (!EC_RAM_READ(0x1060, out byte val))
+                return;
+            EC_RAM_WRITE(0x1060, (byte)(val | 0x80));
         }
+    }
+
+    /// <summary>
+    /// 风扇寄存器可写性前置: EC 芯片 ID 必须与实测机型一致。
+    /// 读不到芯片 ID 时本拍拒绝(不猜), 下一次写入再验一次; 读到但不匹配则永久拒绝。
+    /// 刻意不抛异常 —— 无匹配 EC 的机器仍应能正常使用 WMI 侧功能, 不能因为风扇不可写就整机起不来。
+    /// </summary>
+    private bool EnsureEcWritable()
+    {
+        if (_ecChipVerified)
+            return _ecChipId == ExpectedEcChipId;
+
+        if (!EC_RAM_READ(0x2000, out var id))
+            return false;
+
+        _ecChipId = id;
+        _ecChipVerified = true;
+        if (id != ExpectedEcChipId)
+        {
+            LogManager.GetLogger(typeof(Blding64))
+                .Error($"EC 护栏: 芯片 ID 0x{id:X2} 与实测机型 0x{ExpectedEcChipId:X2} 不符, 拒绝一切风扇写入");
+        }
+
+        return _ecChipId == ExpectedEcChipId;
     }
 
     /// <summary>
@@ -166,50 +198,87 @@ public class Blding64 : IDisposable
         return true;
     }
 
+    /// <summary>0xB20 里属于风扇的两位: 0x02 CPU / 0x08 GPU。</summary>
+    private const byte FanManualMaskBits = 0x02 | 0x08;
+
     public bool CpuFanSetSpeed(byte speed)
     {
-        if (!ValidateFanSpeed(speed, "CPU"))
+        if (!ValidateFanSpeed(speed, "CPU") || !EnsureEcWritable())
             return false;
 
-        ThrottledWrite(ECMemoryTable.Fan1_RPM_SET, speed);
-        SetManualMask(0x02);
+        // 写转速与置掩码必须都成功才算接管成功。旧实现丢弃两者返回值恒返回 true,
+        // 于是"掩码已置、转速没写"(EC 自动被绕开而转速停在旧值)与反向的半状态都会被
+        // 上层当成已应用 —— 看门狗与控制循环的成败判定因此全部失真。
+        if (!ThrottledWrite(ECMemoryTable.Fan1_RPM_SET, speed))
+            return false;
+        if (!SetManualMask(0x02))
+            return false;
+
         Core.Services.EcGuard.NoteEngaged();
         return true;
     }
 
     public bool GpuFanSetSpeed(byte speed)
     {
-        if (!ValidateFanSpeed(speed, "GPU"))
+        if (!ValidateFanSpeed(speed, "GPU") || !EnsureEcWritable())
             return false;
 
-        ThrottledWrite(ECMemoryTable.Fan2_RPM_SET, speed);
-        SetManualMask(0x08);
+        if (!ThrottledWrite(ECMemoryTable.Fan2_RPM_SET, speed))
+            return false;
+        if (!SetManualMask(0x08))
+            return false;
+
         Core.Services.EcGuard.NoteEngaged();
         return true;
     }
 
-    /// <summary>0xB20 读改写整段持锁, 防止双风扇路径并发丢位; 位已置则跳过写。</summary>
-    private void SetManualMask(byte bit)
+    /// <summary>
+    /// 0xB20 读改写整段持锁, 防止双风扇路径并发丢位; 位已置则跳过写。
+    /// 读失败时**绝不写**: EC_RAM_READ 失败会返回 0, 拿它做读改写会把其它位一并清掉。
+    /// </summary>
+    private bool SetManualMask(byte bit)
     {
         lock (_ioLock)
         {
-            byte mask = EC_RAM_READ(0xB20);
+            if (!EC_RAM_READ(0xB20, out byte mask))
+                return false;
             if ((mask & bit) != 0)
-                return;
-            EC_RAM_WRITE(0xB20, (byte)(mask | bit));
+                return true;
+            return EC_RAM_WRITE(0xB20, (byte)(mask | bit));
         }
     }
 
-    public void RemoveFanSpeed()
+    /// <summary>
+    /// 交还 EC 自动温控。**先清掩码并读回确认, 再把转速寄存器清 0** ——
+    /// 顺序反过来会留下"掩码仍置位 + 转速 0"的窗口, 那是 ValidateFanSpeed 注释里
+    /// 全项目唯一可造成物理损伤的形态, 而这个窗口在每次交还时都会出现。
+    /// 只清风扇两位, 不整字节写 0, 免得误清其它子系统的位。
+    /// 任何一步失败都返回 false 且**不调用 NoteReleased** —— 证据文件必须留着,
+    /// 下次启动才有机会再救一次。
+    /// </summary>
+    public bool RemoveFanSpeed()
     {
-        // 恢复自动: 先停手动转速再清掩码。不经 SetSpeed, 避免再次置位 0xB20 / NoteEngaged。
         lock (_ioLock)
         {
-            EC_RAM_WRITE(ECMemoryTable.Fan1_RPM_SET, 0);
-            EC_RAM_WRITE(ECMemoryTable.Fan2_RPM_SET, 0);
-            EC_RAM_WRITE(0xB20, 0x00);
+            if (!EC_RAM_READ(0xB20, out byte mask))
+                return false;
+
+            if ((mask & FanManualMaskBits) != 0)
+            {
+                if (!EC_RAM_WRITE(0xB20, (byte)(mask & ~FanManualMaskBits)))
+                    return false;
+                if (!EC_RAM_READ(0xB20, out byte verify) || (verify & FanManualMaskBits) != 0)
+                    return false;
+            }
+
+            if (!EC_RAM_WRITE(ECMemoryTable.Fan1_RPM_SET, 0))
+                return false;
+            if (!EC_RAM_WRITE(ECMemoryTable.Fan2_RPM_SET, 0))
+                return false;
         }
+
         Core.Services.EcGuard.NoteReleased();
+        return true;
     }
 
     private bool EC_RAM_WRITE(ushort iIndex, byte data)
@@ -237,29 +306,33 @@ public class Blding64 : IDisposable
         }
     }
 
-    private byte EC_RAM_READ(ushort iIndex)
+    /// <summary>
+    /// 读 EC 寄存器。任何一步端口操作失败都返回 false —— 旧实现忽略全部返回值,
+    /// 失败时把 0 当成读到的值交给调用方, 读改写因此会静默清掉无关位。
+    /// </summary>
+    private bool EC_RAM_READ(ushort iIndex, out byte data)
     {
+        data = 0;
         lock (_ioLock)
         {
             byte highByte = (byte)(iIndex >> 8);
             byte lowByte = (byte)(iIndex & 0xFF);
 
-            WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2E);
-            WritePort(ECMemoryTable.EC_DATA_PORT, 0x11);
-            WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2F);
-            WritePort(ECMemoryTable.EC_DATA_PORT, highByte);
+            if (!WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2E)) return false;
+            if (!WritePort(ECMemoryTable.EC_DATA_PORT, 0x11)) return false;
+            if (!WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2F)) return false;
+            if (!WritePort(ECMemoryTable.EC_DATA_PORT, highByte)) return false;
 
-            WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2E);
-            WritePort(ECMemoryTable.EC_DATA_PORT, 0x10);
-            WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2F);
-            WritePort(ECMemoryTable.EC_DATA_PORT, lowByte);
+            if (!WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2E)) return false;
+            if (!WritePort(ECMemoryTable.EC_DATA_PORT, 0x10)) return false;
+            if (!WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2F)) return false;
+            if (!WritePort(ECMemoryTable.EC_DATA_PORT, lowByte)) return false;
 
-            WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2E);
-            WritePort(ECMemoryTable.EC_DATA_PORT, 0x12);
-            WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2F);
+            if (!WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2E)) return false;
+            if (!WritePort(ECMemoryTable.EC_DATA_PORT, 0x12)) return false;
+            if (!WritePort(ECMemoryTable.EC_ADDR_PORT, 0x2F)) return false;
 
-            ReadPort(ECMemoryTable.EC_DATA_PORT, out byte data);
-            return data;
+            return ReadPort(ECMemoryTable.EC_DATA_PORT, out data);
         }
     }
 

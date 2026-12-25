@@ -27,8 +27,14 @@ namespace JiaoLongControl.Server.Core.Controllers
             // 自定义开启时呈现为 CustomMode, 前端胶囊第 4 段随之点亮
             if (mode is SystemPerMode.BalanceMode or SystemPerMode.PerformanceMode or SystemPerMode.QuietMode)
             {
-                var custom = MethodServices.GetValue<CPUPower>(MethodName.CPUPower);
-                if (custom == CPUPower.OpenState)
+                // 命令 23 也必须按 byte 读: GetValue<T> 读失败时返回 default(T) —— T=CPUPower 时是
+                // CloseState(0), 会把"读不到"当成"自定义没开", 胶囊在自定义其实开着时显示成某个
+                // 固件档位(假红)。读不到(255)时整次观察按失败返回: 自定义子状态是三分离里观察值
+                // 的一半, 猜一个值等于拿假值当真相, 而前端"写后独立回读"会把没确认的切换报成成功。
+                var customRaw = MethodServices.GetValue<byte>(MethodName.CPUPower);
+                if (customRaw == (byte)CPUPower.Unknow)
+                    return new CommandResult(false, "读取失败（命令 23 读不到，无法判断自定义功耗子状态）");
+                if (customRaw == (byte)CPUPower.OpenState)
                     mode = SystemPerMode.CustomMode;
             }
 

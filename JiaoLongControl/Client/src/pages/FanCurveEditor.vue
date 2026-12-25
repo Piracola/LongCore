@@ -113,11 +113,17 @@ function formatSavedAt(value: number | null) {
               噪音封顶
               <a-tag
                 v-if="ceilingEnabled"
-                :color="ceilingApplied === false ? 'orange' : 'green'"
+                :color="ceilingApplied === true ? 'green' : 'orange'"
                 bordered
                 class="ceiling-tag"
               >
-                {{ ceilingApplied === false ? '未确认' : '生效中' }}
+                {{
+                  ceilingApplied === true
+                    ? '生效中'
+                    : ceilingApplied === false
+                      ? '未确认'
+                      : '未读到'
+                }}
               </a-tag>
             </div>
             <div class="sub-info">{{ ceilingHint }}</div>

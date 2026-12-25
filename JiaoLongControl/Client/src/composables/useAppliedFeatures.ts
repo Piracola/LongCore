@@ -13,6 +13,7 @@ import { computed, ref } from 'vue'
 import * as bridge from '@/utils/bridge'
 import { useConfigStore } from '@/stores/config'
 import { useActivityStore } from '@/stores/activity'
+import { useModeStore } from '@/stores/mode'
 import { useCompositeWrite, type StepPlan } from '@/composables/useCompositeWrite'
 import type { OperationTransport } from '@/domain/operations'
 import {
@@ -210,6 +211,22 @@ export function useAppliedFeatures() {
                   ? `${res?.Message ?? '命令报失败'}；独立回读 ${step.confirmStoppedBy}() 确认仍在运行`
                   : `${res?.Message ?? '命令报失败'}；回读无数据，未确认已停止`,
             }
+          },
+        }
+      }
+      if (step.kind === 'store') {
+        // 注册表当前只有一个 store 动作（关命令 23 前先撤噪音封顶）。新增动作时在这里补分支，
+        // 不要让它落到下面的 config 分支去改配置 —— 那会变成"看起来移除成功、其实什么都没下发"。
+        return {
+          label: step.label,
+          transport,
+          requestedValue: null,
+          run: async () => {
+            const mode = useModeStore()
+            const ok = await mode.followFirmware()
+            return ok
+              ? { accepted: true }
+              : { accepted: false, message: mode.lastError ?? '关闭自定义功耗失败' }
           },
         }
       }

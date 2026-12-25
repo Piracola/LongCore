@@ -1,3 +1,4 @@
+using System.Threading;
 using System.Timers;
 using JiaoLongControl.Server.Interop;
 using log4net;
@@ -7,13 +8,12 @@ namespace JiaoLongControl.Server.Core.Services;
 /// <summary>
 /// 过温看门狗(硬件安全架构 L3)。
 ///
-/// 设计要点 —— 它必须"有始有终":
-/// 写风扇转速会置位 0xB20 手动掩码, 把风扇踢出 EC 自动温控曲线,
-/// 这是全项目唯一"软件能绕过"的硬件保护(见 docs/08_硬件安全架构.md)。
-/// 因此看门狗若只管"触发时拉满"而不管释放, 它自己就会变成新的风险源
-/// (进程一旦崩溃, 风扇被永久钉死在手动模式)。所以:
-///   触发 → 置手动最大转速 + EcGuard 心跳接管(EcGuard 负责崩溃后恢复);
-///   回落 → 必须显式 RemoveFanSpeed 交还 EC 自动模式 + EcGuard.NoteReleased()。
+/// 设计要点 —— **只降功耗, 不动风扇**(机主 2026-12-25 决定: 不拉风扇转速, 只允许限制功耗来
+/// 降低温度, 不要让噪声打扰)。因此本看门狗:
+///   触发 → 关闭睿频 + 把 EC 温度墙下调到 Safety.ThermalWatchdogReleaseC;
+///           **不写任何风扇寄存器、不碰 0xB20 手动掩码、不撤销噪音封顶、不交还 EC**;
+///   回落 → 恢复触发前记下的睿频状态与温度墙。
+/// 风扇完全留给"应用内曲线 + 噪音封顶"或 EC 自动温控, 本类不再是风扇控制者。
 ///
 /// 阈值默认 98℃ 持续 10s(比常见的 95℃ 更不容易在高负载时误触发),
 /// 回落 92℃ 持续 30s 后释放。全部阈值可在 config.yaml 的 Safety 节调整。
@@ -30,34 +30,20 @@ public static class ThermalWatchdog
     private static double _highSeconds;
     private static double _lowSeconds;
 
+    /// <summary>上一拍是否还在跑(AutoReset 定时器会在回调未返回时继续投递)。</summary>
+    private static int _ticking;
+
+    // 触发前记下的功耗状态, 释放时原样恢复。
+    /// <summary>触发前的睿频模式原值(PERFBOOSTMODE: 0=关 1=高效 2=激进); null = 当时读不到。</summary>
+    private static (uint ac, uint dc)? _prevTurbo;
+    private static bool _prevCustomOpen;
+    private static byte _prevTempWall;
+    /// <summary>介入时是否真的把温度墙下调成功了(没下调成功就不要在释放时"恢复")。</summary>
+    private static bool _wallLowered;
+
     private const int PollIntervalMs = 2000;
 
-    /// <summary>强制风速(寄存器单位 100 RPM)。58 = 5800 RPM, 与官方 fastestMode 上限一致。</summary>
-    private const byte MaxFanByte = 58;
-
-    /// <summary>转速下限(寄存器单位)。0 会让风扇停转并绕开 EC 温控, 驱动护栏也拒绝。</summary>
-    private const byte MinFanByte = 15;
-
-    /// <summary>
-    /// 本拍实际能写到的最大风速。噪音封顶启用时被压到用户设的上限 —— 这是"绝对封顶"
-    /// 的直接后果: 温度过了 98℃ 也不再拉满, 兜底只剩 EC 温度墙与 CPU 自带的 PROCHOT。
-    /// 调用方必须把"被限制"这件事记进日志, 否则事后看日志只会以为看门狗没生效。
-    /// </summary>
-    private static byte EffectiveMaxFanByte(out int rpm)
-    {
-        rpm = MaxFanByte * 100;
-        var fan = Bridge.Instance.Config?.Fan;
-        if (fan is not { CeilingEnabled: true })
-            return MaxFanByte;
-
-        // 向下取整, 与 AutoFanControl.CeilingCapByte 同口径: 3550 不能被凑成 3600 写下去。
-        var cap = (byte)Math.Clamp(
-            (int)Math.Floor(fan.RpmCap / 100.0), (int)MinFanByte, (int)MaxFanByte);
-        rpm = cap * 100;
-        return Math.Min(MaxFanByte, cap);
-    }
-
-    /// <summary>看门狗当前是否已接管风扇。</summary>
+    /// <summary>看门狗当前是否已介入(只降功耗, 不接管风扇)。</summary>
     public static bool IsEngaged
     {
         get { lock (Lock) return _engaged; }
@@ -78,7 +64,7 @@ public static class ThermalWatchdog
             _timer.Start();
         }
 
-        Logger.Info($"过温看门狗已启动(轮询 {PollIntervalMs}ms, 最大风速 {MaxFanByte * 100} RPM)");
+        Logger.Info($"过温看门狗已启动(轮询 {PollIntervalMs}ms, 只降功耗、不动风扇)");
     }
 
     public static void Stop()
@@ -94,11 +80,19 @@ public static class ThermalWatchdog
 
     private static void Tick()
     {
+        // 上一拍还没结束就跳过: AutoReset 定时器会在回调未返回时继续投递,
+        // WMI 卡住时会把线程池线程堆在锁上, 连 Stop() 都抢不到锁。
+        if (Interlocked.Exchange(ref _ticking, 1) != 0)
+            return;
+
         try
         {
             var safety = Bridge.Instance.Config?.Safety;
             if (safety == null)
                 return;
+
+            // 温度读取放在锁外: 它是一次阻塞的 WMI 调用, 持锁读会连带卡住 Stop()。
+            var temp = safety.ThermalWatchdogEnabled ? ReadCpuTempC() : null;
 
             var engage = false;
             var release = false;
@@ -108,7 +102,7 @@ public static class ThermalWatchdog
             {
                 if (!safety.ThermalWatchdogEnabled)
                 {
-                    // 用户关闭看门狗时必须释放, 否则风扇会被永久钉在手动最大转速
+                    // 用户关闭看门狗时必须释放, 否则功耗会一直停在保守值
                     if (_engaged)
                     {
                         release = true;
@@ -117,36 +111,32 @@ public static class ThermalWatchdog
                     _highSeconds = 0;
                     _lowSeconds = 0;
                 }
-                else
+                else if (temp.HasValue)
                 {
-                    var temp = ReadCpuTempC();
-                    if (temp.HasValue)
+                    if (!_engaged)
                     {
-                        if (!_engaged)
-                        {
-                            _highSeconds = temp.Value >= safety.ThermalWatchdogTempC
-                                ? _highSeconds + PollIntervalMs / 1000.0
-                                : 0;
+                        _highSeconds = temp.Value >= safety.ThermalWatchdogTempC
+                            ? _highSeconds + PollIntervalMs / 1000.0
+                            : 0;
 
-                            if (_highSeconds >= Math.Max(1, safety.ThermalWatchdogSustainS))
-                            {
-                                engage = true;
-                                _highSeconds = 0;
-                                reason = $"CPU {temp.Value:F0}℃ ≥ {safety.ThermalWatchdogTempC}℃ 已持续 {safety.ThermalWatchdogSustainS}s";
-                            }
+                        if (_highSeconds >= Math.Max(1, safety.ThermalWatchdogSustainS))
+                        {
+                            engage = true;
+                            _highSeconds = 0;
+                            reason = $"CPU {temp.Value:F0}℃ ≥ {safety.ThermalWatchdogTempC}℃ 已持续 {safety.ThermalWatchdogSustainS}s";
                         }
-                        else
-                        {
-                            _lowSeconds = temp.Value <= safety.ThermalWatchdogReleaseC
-                                ? _lowSeconds + PollIntervalMs / 1000.0
-                                : 0;
+                    }
+                    else
+                    {
+                        _lowSeconds = temp.Value <= safety.ThermalWatchdogReleaseC
+                            ? _lowSeconds + PollIntervalMs / 1000.0
+                            : 0;
 
-                            if (_lowSeconds >= Math.Max(1, safety.ThermalWatchdogReleaseS))
-                            {
-                                release = true;
-                                _lowSeconds = 0;
-                                reason = $"温度已回落至 {temp.Value:F0}℃ 并持续 {safety.ThermalWatchdogReleaseS}s";
-                            }
+                        if (_lowSeconds >= Math.Max(1, safety.ThermalWatchdogReleaseS))
+                        {
+                            release = true;
+                            _lowSeconds = 0;
+                            reason = $"温度已回落至 {temp.Value:F0}℃ 并持续 {safety.ThermalWatchdogReleaseS}s";
                         }
                     }
                 }
@@ -161,43 +151,78 @@ public static class ThermalWatchdog
         {
             Logger.Warn("过温看门狗轮询异常: " + ex.Message);
         }
+        finally
+        {
+            Interlocked.Exchange(ref _ticking, 0);
+        }
     }
 
+    /// <summary>
+    /// 过温介入: **只降功耗, 不动风扇**。
+    /// 不写风扇寄存器、不碰 0xB20、不撤销噪音封顶、不交还 EC —— 风扇控制权始终留在
+    /// 应用内曲线/封顶或 EC 自动手里。降功耗用两个不需要凭空发明数值的手段:
+    /// 关闭睿频; 若命令 23 本来就开着, 再把 EC 温度墙下调到 Safety.ThermalWatchdogReleaseC。
+    /// 命令 23 没开时**不为了降功耗去打开它** —— 关 23 会把固件档位退回进入自定义前那一档,
+    /// 那是已知的副作用, 不该由看门狗触发。
+    /// </summary>
     private static void Engage(string reason)
     {
         try
         {
-            var fan = Bridge.Instance.Fan;
-            if (!fan.IsInitialized)
+            var bridge = Bridge.Instance;
+
+            // 记下触发前的睿频模式原值: 释放时按侧原样恢复。直接调 EnableTurbo 会把两侧
+            // 一律写成 2, 把"AC 开 / 电池关"或"高效(1)"悄悄改掉。
+            (uint ac, uint dc)? prevTurbo = null;
+            if (bridge.Power.TryGetTurboModes(out var acMode, out var dcMode))
+                prevTurbo = (acMode, dcMode);
+
+            // 两个写入的结果都必须检查: 旧实现丢弃返回值并直接记"睿频已关闭",
+            // powercfg 失败时整个过温期间既不重试也不报警。
+            var turboOff = bridge.Power.DisableTurbo();
+            var turboLanded = turboOff.Success;
+            if (!turboLanded)
+                Logger.Error($"过温看门狗: 关睿频失败({turboOff.Message})");
+
+            var customOpen = bridge.CPU.GetCustomMode().Data is true;
+            byte prevWall = 0;
+            byte safeWall = 0;
+            var wallLanded = false;
+            if (customOpen)
             {
-                Logger.Warn($"过温看门狗欲介入但风扇驱动未初始化, 本次跳过: {reason}");
+                var fan = bridge.Config.Fan;
+                prevWall = (byte)(fan.CeilingEnabled ? fan.CeilingTempWallC : bridge.Config.Cpu.Custom.CpuTempWall);
+                safeWall = (byte)Math.Min(prevWall, bridge.Config.Safety.ThermalWatchdogReleaseC);
+                if (safeWall < prevWall)
+                {
+                    var wall = bridge.CPU.SetCPUTempWall(safeWall);
+                    wallLanded = wall.Success;
+                    if (!wallLanded)
+                        Logger.Error($"过温看门狗: EC 温度墙下调失败({wall.Message}), 墙仍为 {prevWall}℃");
+                }
+            }
+
+            // 一件降功耗手段都没落地就不算介入: 下一轮重新累计再试, 而不是记一个假的"已介入"。
+            if (!turboLanded && !wallLanded)
+            {
+                Logger.Error($"过温看门狗介入失败(没有任何降功耗手段落地, 下一轮重试): {reason}");
                 return;
             }
 
-            var target = EffectiveMaxFanByte(out var targetRpm);
-            var res = fan.SetFanSpeed(target);
-            if (!res.Success)
+            lock (Lock)
             {
-                Logger.Error($"过温看门狗强制最大风速失败: {res.Message} (原因: {reason})");
-                return;
+                _prevTurbo = prevTurbo;
+                _prevCustomOpen = customOpen;
+                _prevTempWall = prevWall;
+                _wallLowered = wallLanded;
+                _engaged = true;
             }
 
-            lock (Lock) _engaged = true;
-
-            if (target < MaxFanByte)
-            {
-                // 封顶期间看门狗被自己的上限压住: 温度已经过了 98℃ 却拉不到 5800,
-                // 说明 EC 温度墙没压住。这是必须能在日志第一眼看到的事件。
-                Logger.Error(
-                    $"过温看门狗已介入但被噪音封顶限制: {reason} → 只能给 {targetRpm} RPM" +
-                    $"(上限 {targetRpm} RPM < 5800)。过热兜底只剩 EC 温度墙与 PROCHOT —— " +
-                    "请检查温度上限是否设得过低, 或降频是否未生效");
-            }
-            else
-            {
-                Logger.Warn($"过温看门狗已介入: {reason} → 强制 {targetRpm} RPM(手动模式, 已由 EcGuard 接管心跳)");
-            }
-            Bridge.Instance.NotifyWeb("{\"type\":\"thermal-watchdog\",\"engaged\":true}");
+            Logger.Warn($"过温看门狗已介入(只降功耗, 不动风扇): {reason} → " +
+                        (turboLanded ? "睿频已关闭" : "睿频未关闭(写入失败)") +
+                        (wallLanded ? $", EC 温度墙下调至 {safeWall}℃"
+                            : customOpen ? $"（温度墙仍为 {prevWall}℃）" : "（命令 23 未开, 未改温度墙）"));
+            bridge.NotifyWeb("{\"type\":\"thermal-watchdog\",\"engaged\":true}");
         }
         catch (Exception ex)
         {
@@ -205,21 +230,54 @@ public static class ThermalWatchdog
         }
     }
 
+    /// <summary>回落释放: 恢复触发前记下的功耗状态。风扇与噪音封顶一律不动。</summary>
     private static void Release(string reason)
     {
         try
         {
-            Bridge.Instance.Fan.RemoveFanSpeedPreservingAutoApply();
-            EcGuard.NoteReleased();
+            var bridge = Bridge.Instance;
+
+            bool customOpen;
+            byte prevWall;
+            bool wallLowered;
+            (uint ac, uint dc)? prevTurbo;
+            lock (Lock)
+            {
+                customOpen = _prevCustomOpen;
+                prevWall = _prevTempWall;
+                wallLowered = _wallLowered;
+                prevTurbo = _prevTurbo;
+            }
+
+            // 只有介入时真的下调过温度墙才需要恢复; 命令 23 中途被关掉时写回温度墙会被 EC 拒绝。
+            if (customOpen && wallLowered && prevWall > 0)
+            {
+                var wall = bridge.CPU.SetCPUTempWall(prevWall);
+                if (!wall.Success)
+                    Logger.Error($"过温看门狗释放: 温度墙未恢复原值({wall.Message}), 可能仍停在介入时的保守值");
+            }
+
+            if (prevTurbo is { } modes)
+            {
+                // 按侧恢复原值。读不到原值时**不动睿频** —— 宁可让功耗停在保守值并报警,
+                // 也不把用户原本关着的睿频打开。
+                var restored = bridge.Power.SetTurboModes(modes.ac, modes.dc);
+                if (!restored.Success)
+                    Logger.Error($"过温看门狗释放: 睿频未恢复原值({restored.Message}), 可能仍为关闭状态");
+            }
+            else
+            {
+                Logger.Warn("过温看门狗释放: 触发时没读到睿频原值, 本次不改动睿频(它可能仍停在关闭状态)");
+            }
 
             lock (Lock) _engaged = false;
 
-            Logger.Info($"过温看门狗已交还 EC 自动温控: {reason}");
-            Bridge.Instance.NotifyWeb("{\"type\":\"thermal-watchdog\",\"engaged\":false}");
+            Logger.Info($"过温看门狗已释放(功耗恢复原值, 风扇与噪音封顶未被改动): {reason}");
+            bridge.NotifyWeb("{\"type\":\"thermal-watchdog\",\"engaged\":false}");
         }
         catch (Exception ex)
         {
-            Logger.Error("过温看门狗释放异常(风扇可能仍停留在手动模式!): " + ex.Message, ex);
+            Logger.Error("过温看门狗释放异常(功耗可能仍停在保守值!): " + ex.Message, ex);
         }
     }
 

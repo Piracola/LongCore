@@ -53,7 +53,8 @@ export function errorReading<T>(message: string): Reading<T> {
  * 每通道监测调度契约（v4 §7.3）。所有轮询通道必须满足：
  * 1. 每通道最多 1 个在途请求（in-flight 锁）
  * 2. 窗口不可见时暂停
- * 3. 失败退避（连续失败翻倍，不超过上界；达硬上界停止并标记 stalled）
+ * 3. 失败退避（连续失败翻倍，不超过上界；达硬上界停止并标记 stalled；
+ *    stalled 之后按 stallReviveMs 低频探活，成功即恢复 —— 停转不等于永久死亡）
  * 4. 明确上界——注意：前端 8s 超时只拒绝前端 Promise，不取消已进入
  *    WebView2/COM/宿主的调用（v4 §7.2）；本调度器通过"在途不释放就不发下一发"
  *    限制新请求进入，配合 bridge.ts 的 cached() 在途去重构成前端侧上界。
@@ -68,12 +69,15 @@ export interface PollingChannelOptions {
   maxConsecutiveFailures?: number
   /** 是否在窗口不可见时暂停（默认 true） */
   pauseWhenHidden?: boolean
+  /** stalled 之后每隔多久探一次活（默认 60s）；探成功就恢复常规轮询 */
+  stallReviveMs?: number
 }
 
 export const POLL_DEFAULTS = {
   maxBackoffMs: 30_000,
   maxConsecutiveFailures: 5,
   pauseWhenHidden: true,
+  stallReviveMs: 60_000,
 } as const
 
 /**
@@ -96,6 +100,7 @@ export class PollingChannel {
       maxBackoffMs: POLL_DEFAULTS.maxBackoffMs,
       maxConsecutiveFailures: POLL_DEFAULTS.maxConsecutiveFailures,
       pauseWhenHidden: POLL_DEFAULTS.pauseWhenHidden,
+      stallReviveMs: POLL_DEFAULTS.stallReviveMs,
       ...options,
     }
     if (this.opts.pauseWhenHidden && typeof document !== 'undefined') {
@@ -103,7 +108,10 @@ export class PollingChannel {
     }
   }
 
-  /** 启动；重复调用幂等。stalled 后需先 reset() 才能再启动。立即打第一拍，避免首屏空等一个间隔。 */
+  /**
+   * 启动；重复调用幂等。stalled 期间由探活自动复活（也可 reset() 立即复活）。
+   * 立即打第一拍，避免首屏空等一个间隔。
+   */
   start(): void {
     if (this.disposed || this.stalled || this.timer !== null) return
     this.schedule(0)
@@ -116,8 +124,13 @@ export class PollingChannel {
     }
   }
 
-  /** 失败停转后的手动复活入口（如用户重新进入页面） */
+  /**
+   * 失败停转后的手动复活入口（如用户重新进入页面）。
+   * 顺带清掉待发的探活/轮询定时器：否则 start() 会因"已有定时器"直接返回，
+   * 而那个探活到点时看到 stalled 已清空就什么都不做 —— 通道会静默空转。
+   */
   reset(): void {
+    this.stop()
     this.consecutiveFailures = 0
     this.backoffMs = 0
     this.stalled = false
@@ -139,7 +152,10 @@ export class PollingChannel {
     if (!this.opts.pauseWhenHidden) return
     if (document.hidden) {
       this.stop()
-    } else if (!this.stalled) {
+    } else if (this.stalled) {
+      // 停转后用户回到窗口：立刻探一次活，不必等下一个探活间隔
+      this.scheduleRevive(0)
+    } else {
       this.start()
     }
   }
@@ -167,9 +183,42 @@ export class PollingChannel {
     }
     if (this.consecutiveFailures >= this.opts.maxConsecutiveFailures) {
       this.stalled = true
+      // 停转不等于永久死亡：WMI 抖一下、驱动重载、笔记本睡醒都会让通道连续失败几次。
+      // 以前没有任何调用点会 reset()，一次抖动就让遥测/风扇/系统信息停到下次重启。
+      // 停转期间只做低频探活，成功才恢复；探活成功前 isStalled 恒为 true，界面照旧标注停转。
+      this.scheduleRevive(this.opts.stallReviveMs)
       return
     }
     this.schedule(this.backoffMs > 0 ? this.backoffMs : this.opts.intervalMs)
+  }
+
+  /** 停转后的低频探活：成功即恢复常规轮询，失败继续按探活间隔重试 */
+  private scheduleRevive(delayMs: number): void {
+    if (this.disposed || this.timer !== null) return
+    this.timer = setTimeout(this.probe, delayMs)
+  }
+
+  private probe = async (): Promise<void> => {
+    this.timer = null
+    if (this.disposed || !this.stalled) return
+    let success: boolean
+    try {
+      success = await this.attempt()
+    } catch {
+      success = false
+    }
+    if (this.disposed) return
+    if (success) {
+      this.stalled = false
+      this.consecutiveFailures = 0
+      this.backoffMs = 0
+      this.schedule(this.opts.intervalMs)
+      return
+    }
+    // 探活在途期间被 reset() 清掉了停转标志: 之后由调用方决定要不要 start()，
+    // 这里不能再排探活 —— 那个定时器到点看到 !stalled 会直接返回, 通道就永久静默了。
+    if (!this.stalled) return
+    this.scheduleRevive(this.opts.stallReviveMs)
   }
 
   private schedule(delayMs: number): void {

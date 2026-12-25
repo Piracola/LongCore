@@ -308,15 +308,23 @@ export const useModeStore = defineStore('performanceMode', {
           })
           return false
         }
-        await this.refreshObserved()
+        // 命令被接受 ≠ 已交还（v4 §8.4）：必须独立回读，且回读本身要成功。
+        // 以前这里无条件记 applied 并返回 true —— 命令 23 其实没关掉、温度墙还在时，
+        // 界面照样显示"已回到固件档位"。
+        const reread = await this.refreshObserved()
+        const confirmed = reread && !this.customOverride
         this.syncSelectedFromObserved()
         useActivityStore().record({
           source: 'user',
           intent: '关闭自定义功耗覆盖',
           requestedValue: this.observedFirmware ?? 'firmware',
-          outcome: 'applied',
+          outcome: confirmed ? 'applied' : 'accepted',
           reversible: 'b',
         })
+        if (!confirmed) {
+          this.lastError = '命令已被接受，但回读未确认（读数过期或固件未采纳）'
+          return false
+        }
         return true
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : '关闭自定义功耗失败'

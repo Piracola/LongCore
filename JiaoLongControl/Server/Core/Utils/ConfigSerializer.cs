@@ -39,6 +39,9 @@ public static class ConfigSerializer
         return File.ReadAllText(ConfigPath);
     }
 
+    private static readonly log4net.ILog LoadLog =
+        log4net.LogManager.GetLogger(typeof(ConfigSerializer));
+
     public static JiaoLongConfig Load()
     {
         JiaoLongConfig config;
@@ -55,9 +58,11 @@ public static class ConfigSerializer
                 config = Deserializer.Deserialize<JiaoLongConfig>(yaml);
                 MigrateLegacyCpuProfiles(yaml, config);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 config = null!;
+                // 载入失败此前完全静默: 用户看到的界面一切正常, 只有"设置没生效"这一个症状。
+                LoadLog.Warn($"主配置解析失败: {ConfigPath}（{ex.Message}）");
                 if (File.Exists(BackupPath))
                 {
                     try
@@ -65,12 +70,17 @@ public static class ConfigSerializer
                         var yaml = File.ReadAllText(BackupPath);
                         config = Deserializer.Deserialize<JiaoLongConfig>(yaml);
                         MigrateLegacyCpuProfiles(yaml, config);
+                        LoadLog.Warn($"已改用备份配置: {BackupPath}");
                     }
-                    catch
+                    catch (Exception bakEx)
                     {
                         // 原始文件和备份文件均读取失败
+                        LoadLog.Error($"备份配置同样解析失败: {BackupPath}（{bakEx.Message}）", bakEx);
                     }
                 }
+
+                if (config is null)
+                    LoadLog.Error("主配置与备份均不可用, 已回退到出厂默认值(用户保存的设置不再生效)");
 
                 config ??= new JiaoLongConfig();
             }
@@ -175,12 +185,27 @@ public static class ConfigSerializer
     {
         Directory.CreateDirectory(ConfigDir);
         var yaml = Serialize(config);
-        if (File.Exists(ConfigPath))
+        // 只有主文件**解析得出来**时才把它滚成备份: 主文件已损坏时照抄一遍, 会把唯一一份
+        // 完好的备份覆盖成坏文件 —— 下次启动连回退都没有, 用户配置直接归零。
+        if (File.Exists(ConfigPath) && IsParsable(ConfigPath))
             File.Copy(ConfigPath, BackupPath, overwrite: true);
         File.WriteAllText(TempPath, yaml);
         File.Move(TempPath, ConfigPath, overwrite: true);
         if (File.Exists(TempPath))
             File.Delete(TempPath);
+    }
+
+    /// <summary>主配置当前是否解析得出来(不抛异常)。</summary>
+    private static bool IsParsable(string path)
+    {
+        try
+        {
+            return Deserializer.Deserialize<JiaoLongConfig>(File.ReadAllText(path)) is not null;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static void Initialize(string version)

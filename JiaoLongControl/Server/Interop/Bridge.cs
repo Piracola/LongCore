@@ -13,7 +13,25 @@ namespace JiaoLongControl.Server.Interop
         private static readonly log4net.ILog Logger =
             log4net.LogManager.GetLogger(typeof(Bridge));
 
-        public static Bridge Instance { get; } = new();
+        private static readonly System.Lazy<Bridge> _instance = new(() => new());
+
+        /// <summary>
+        /// 全局单例。**首次访问会构造全部控制器并加载 EC 驱动、写 EC 0x1060** ——
+        /// 退出路径必须先问 <see cref="IsCreated"/>, 不能为了"清理"去碰它:
+        /// --quit 与第二实例原本就是这样意外加载并删除了与官方控制中心共用的驱动服务。
+        /// </summary>
+        public static Bridge Instance => _instance.Value;
+
+        /// <summary>实例是否已被构造。退出清理据此决定要不要碰驱动。</summary>
+        public static bool IsCreated => _instance.IsValueCreated;
+
+        internal static void DisposeIfCreated()
+        {
+            if (_instance.IsValueCreated)
+                _instance.Value.Dispose();
+        }
+
+        private bool _disposed;
 
         private CoreWebView2? _webView;
         private const int SaveIntervalMs = 5000;
@@ -168,13 +186,31 @@ namespace JiaoLongControl.Server.Interop
 
         public void Dispose()
         {
+            if (_disposed)
+                return;
+            _disposed = true;
+
+            // 先停生产者(看门狗 + 控制循环), 确认没有新写入再释放驱动 —— 顺序反过来会让
+            // 控制循环在 FreeLibrary 之后继续 P/Invoke 进已释放的 DLL。
+            Core.Services.ThermalWatchdog.Stop();
+            AutoFan.Dispose();
+
             _saveTimer?.Dispose();
             _saveTimer = null!;   // Dispose 后不再使用, 仅切断 Timer 引用
             FlushIfDirty();
             Hotkey.Dispose();
             CPU.Dispose();
-            Fan.Dispose();
-            AutoFan.Dispose();
+
+            if (AutoFan.IsRunning().Data is true)
+            {
+                // 控制循环没能在 2 秒内停下: 保留驱动不卸载, 否则它下一拍写的就是已释放的 DLL。
+                Logger.Error("控制循环未停止: 保留 EC 驱动不卸载, 避免写入已释放的 DLL");
+            }
+            else
+            {
+                Fan.Dispose();
+            }
+
             RyzenSmu.Dispose();
             NvidiaGpu.Dispose();
         }

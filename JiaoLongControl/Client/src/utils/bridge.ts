@@ -430,7 +430,8 @@ export const CPU = {
 
 // 没有 SetFanSpeed 包装：「风扇手动设定风速档位」已于 2026-10-06 删除。
 // BridgeApi 类型里仍保留该声明 —— 后端 FanController.SetFanSpeed(byte) 真实存在
-// （ThermalWatchdog 过温兜底靠它拉满 5800），声明与包装本来就不必一一对应（v4 §O4）。
+// 但过温看门狗自 2026-12-25 起只降功耗、不再调它（当前无生产调用者）；
+// 声明与包装本来就不必一一对应（v4 §O4）。
 export const Fan = {
   GetFanSpeed: () => cached(CACHE_TTL_MS, 'Fan.GetFanSpeed', () => call(raw.Fan.GetFanSpeed())),
   RemoveFanSpeed: () => call(raw.Fan.RemoveFanSpeed()),

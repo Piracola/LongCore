@@ -740,7 +740,7 @@ SMU 命令的无人值守开机写入，手误会被每次开机重放。要生�
   bridge 方法名 29 → 27；`fan.curve` 的移除步骤当时是 2 步（停服务 + 清 `Fan.Enabled`），
   **`dca35c8` 补成 3 步**（停服务 → `Fan.RemoveFanSpeed` 撤 0xB20 手动掩码 → 落盘意图，见 §14.10 与 `docs/功能必要性与架构梳理.md` §5.1 D9）。
 - 后端：`JiaoLongConfig.FanSection.ManualFanSpeed` 连同 `ConfigComment` / `ConfigRange` 删除（其余 C# 未动）。
-  **`FanController.SetFanSpeed(byte)` 必须保留** —— `ThermalWatchdog` 过温兜底（98℃/10s 拉满 5800）靠它。
+  **`FanController.SetFanSpeed(byte)` 必须保留** —— `ThermalWatchdog` 过温兜底（98℃/10s 拉满 5800）靠它。（2026-12-25 起看门狗改为只降功耗、不再调用它；方法保留但当前无生产调用者。）
 - 落点迁移（必须）：`localStorage['jl-ui-page']` 的旧字符串 `'fan'` 与旧下标 `6` 都迁到 `fan-curve`
   （`stores/pageIds.ts` 的 `LEGACY_PAGE_ID_ALIAS` / `LEGACY_INDEX_TO_ID`）；旧下标数字键 1..8 **不重新编号**。
 - 截图工具：`scripts/visual-shot.mjs` 去掉 fan 页截图项与 mock 配置里的 `ManualFanSpeed`。

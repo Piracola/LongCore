@@ -5,6 +5,9 @@ namespace JiaoLongControl.Server.Core.Utils;
 
 public class SelfStart
 {
+    private static readonly log4net.ILog Logger =
+        log4net.LogManager.GetLogger(typeof(SelfStart));
+
     public SelfStart(bool isResume = false)
     {
         var bridge = Bridge.Instance;
@@ -32,9 +35,11 @@ public class SelfStart
         if (applySavedCeiling)
         {
             var fan = bridge.Config.Fan;
-            appliedFromBootProfile = bridge.AutoFan
-                .SetNoiseCeiling(true, fan.RpmCap, fan.CeilingTempWallC).Success
-                && bridge.Config.Fan.CeilingEnabled;
+            var applied = bridge.AutoFan.SetNoiseCeiling(true, fan.RpmCap, fan.CeilingTempWallC);
+            appliedFromBootProfile = applied.Success && bridge.Config.Fan.CeilingEnabled;
+            if (!appliedFromBootProfile)
+                Logger.Warn($"开机自动应用噪音封顶未成功: {applied.Message}" +
+                            $"（封顶仍为开={bridge.Config.Fan.CeilingEnabled}）");
             ceiling = bridge.Config.Fan.CeilingEnabled;
         }
         // 封顶开启时顺序必须反过来: 先把温度墙(降频)落地, 再让曲线服务开始写转速。
@@ -56,7 +61,19 @@ public class SelfStart
         }
         if (bridge.Config.App.BootAdvancedGPUSystem) GPU();
         if (bridge.Config.App.BootSetRyzenSumCurveOptimizerAll)
-            bridge.RyzenSmu.SetCurveOptimizerAll(bridge.Config.Smu.CurveOptimizerAll);
+            WarnIfFailed(
+                "Ryzen SMU 曲线优化器",
+                bridge.RyzenSmu.SetCurveOptimizerAll(bridge.Config.Smu.CurveOptimizerAll));
+    }
+
+    /// <summary>
+    /// 开机恢复阶段的写入失败一律 WARN: 这条路径没有界面, 失败时用户看到的仍是"设置都在",
+    /// 只能靠日志发现"其实没写进去"。
+    /// </summary>
+    private static void WarnIfFailed(string what, CommandResult result)
+    {
+        if (!result.Success)
+            Logger.Warn($"开机恢复{what}失败: {result.Message}");
     }
 
     /// <summary>
@@ -66,15 +83,17 @@ public class SelfStart
     /// 与上游的关键差别: 曲线接管不再限定"自定义档位"。
     /// 固件三档(办公/游戏/狂飙)的 EC 温控表在低负载区压得极低、临近温度墙才跳变,
     /// 表现为"平时很静、95℃ 才猛拉"; 要让风扇随温度平缓跟随, 必须由应用接管。
-    /// 接管后 EC 自身温控曲线会被 0xB20 手动掩码绕开, 兜底仅剩 ThermalWatchdog(默认 98℃/10s 拉满)
-    /// 与 EcGuard(崩溃后恢复自动模式), 二者均默认开启。
+    /// 接管后 EC 自身温控曲线会被 0xB20 手动掩码绕开, 兜底仅剩 ThermalWatchdog(默认 98℃/10s,
+    /// 只降功耗: 关睿频 + 下调温度墙, **不拉风扇转速**) 与 EcGuard(崩溃后恢复自动模式), 二者均默认开启。
     /// </summary>
     private void Fan()
     {
         var bridge = Bridge.Instance;
         if (!bridge.Config.Fan.Enabled)
             return;
-        bridge.AutoFan.Start();
+        var started = bridge.AutoFan.Start();
+        if (!started.Success)
+            Logger.Warn($"开机拉起风扇曲线服务失败: {started.Message}");
     }
 
     private void CPU()
@@ -90,14 +109,18 @@ public class SelfStart
         // 必须先打开自定义功耗子状态(命令 23 = OpenState), 否则下面三个写入会被 EC 拒绝。
         // 官方 SetSP_CustomMode 把 SPL/SPPT/温度墙 的写入严格包在 if (m == OpenState) 内。
         var opened = bridge.CPU.SetCustomMode(true).Success;
-        bridge.CPU.SetCpuLongPower(cpu.CpuLongPower);
-        bridge.CPU.SetCpuShortPower(cpu.CpuShortPower);
-        var wallOk = bridge.CPU.SetCPUTempWall((byte)tempWall).Success;
-        bridge.Power.SetCPUMaxFrequency(cpu.CpuMaxFrequency);
-        if (cpu.CpuTurbo)
-            bridge.Power.EnableTurbo();
-        else
-            bridge.Power.DisableTurbo();
+        if (!opened)
+            Logger.Warn("开机恢复 CPU 自定义功耗失败: 命令 23 未能打开, 后续 SPL/SPPT/温度墙写入会被 EC 拒绝");
+        WarnIfFailed("长时功耗 SPL", bridge.CPU.SetCpuLongPower(cpu.CpuLongPower));
+        WarnIfFailed("短时功耗 SPPT", bridge.CPU.SetCpuShortPower(cpu.CpuShortPower));
+        var wall = bridge.CPU.SetCPUTempWall((byte)tempWall);
+        var wallOk = wall.Success;
+        if (!wallOk)
+            Logger.Warn($"开机恢复 CPU 温度墙失败({tempWall}℃): {wall.Message}");
+        WarnIfFailed("最大频率上限", bridge.Power.SetCPUMaxFrequency(cpu.CpuMaxFrequency));
+        WarnIfFailed(
+            cpu.CpuTurbo ? "开启睿频" : "关闭睿频",
+            cpu.CpuTurbo ? bridge.Power.EnableTurbo() : bridge.Power.DisableTurbo());
 
         if (bridge.Config.Fan.CeilingEnabled)
         {
@@ -117,8 +140,8 @@ public class SelfStart
     {
         var bridge = Bridge.Instance;
         var gpu = bridge.Config.Gpu;
-        bridge.NvidiaGpu.LockGpuClock(gpu.GpuClock);
-        bridge.NvidiaGpu.LockMemoryClock(gpu.MemoryClock);
+        WarnIfFailed("GPU 核心频率锁定", bridge.NvidiaGpu.LockGpuClock(gpu.GpuClock));
+        WarnIfFailed("GPU 显存频率锁定", bridge.NvidiaGpu.LockMemoryClock(gpu.MemoryClock));
         // bridge.NvidiaGpu.SetPowerLimit(gpu.PowerLimit);
         // if (gpu.CoreClockOffset != 0 || gpu.MemoryClockOffset != 0)
             // bridge.NvidiaGpu.ApplyClockOffsets(gpu.CoreClockOffset, gpu.MemoryClockOffset);

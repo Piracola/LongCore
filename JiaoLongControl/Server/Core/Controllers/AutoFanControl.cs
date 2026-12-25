@@ -27,6 +27,10 @@ public class AutoFanControl : IDisposable
     /// 当拍就要按新配置重算一次(见 ProcessAndApplyFanSpeed 的 configChanged 分支)。
     /// </summary>
     private string _lastFanConfigFingerprint = string.Empty;
+
+    /// <summary>风扇写入失败日志的节流时刻(按风扇)。失败时控制环会每拍重试, 不节流会每秒刷屏。</summary>
+    private readonly Dictionary<FanType, long> _lastWriteFailLogMs = new();
+    private const int WriteFailLogIntervalMs = 60_000;
     // static: DropCeilingForModeSwitch 是静态的(切档路径在 PerformanceModeController 里), 两者共用同一份 logger。
     private static readonly ILog Logger = LogManager.GetLogger(typeof(AutoFanControl));
     private CancellationTokenSource? _cts;
@@ -62,7 +66,7 @@ public class AutoFanControl : IDisposable
     /// <summary>
     /// 把转速压到上限以内。**所有写硬件的出口都必须过这里**, 包括安全下限表给出的地板值:
     /// 封顶生效期间 88℃→4500 那张表只能给出 4500, 写下去的是 3500。
-    /// 唯一会绕过它的写入是 ThermalWatchdog, 那边自己也用 EffectiveMaxFanByte 压到上限。
+    /// 看门狗自 2026-12-25 起只降功耗、不再写风扇, 因此已不存在绕过本函数的写入路径。
     /// </summary>
     private static int ApplyCeiling(int speedByte) =>
         CeilingCapByte() is int cap ? Math.Min(speedByte, cap) : speedByte;
@@ -327,25 +331,32 @@ public class AutoFanControl : IDisposable
     /// </summary>
     private void ServoApply(FanType type, float rawTemp, double elapsedS, bool configChanged)
     {
+        var st = _servoStates[type];
+        var prevApplied = st.LastAppliedByte;
         var cmd = ServoStep(type, rawTemp, elapsedS, configChanged);
         if (cmd is not int speedByte)
             return;
 
-        var st = _servoStates[type];
         var curveNote = Math.Abs(st.Quantized - st.Filtered) >= 0.5f
             ? $" | 查表温度: {st.Quantized:F1}°C"
             : "";
         var rpm = speedByte * RPM_UNIT_DIVISOR;
+        var ok = type == FanType.CPU
+            ? Bridge.Instance.Fan.CpuFanSetSpeed((byte)speedByte)
+            : Bridge.Instance.Fan.GpuFanSetSpeed((byte)speedByte);
+        if (!ok)
+        {
+            // 写失败: 伺服状态字回退, 否则"保持/滑行"会以为硬件已经在这个转速上,
+            // 下一拍既不会重试也不会降速。
+            st.LastAppliedByte = prevApplied;
+            LogWriteFailure(type, rpm);
+            return;
+        }
+
         if (type == FanType.CPU)
-        {
-            Bridge.Instance.Fan.CpuFanSetSpeed((byte)speedByte);
             Logger.Info($"CPU Temp: {st.Filtered:F1}°C | CPU Fan Applied: {rpm} RPM{curveNote}");
-        }
         else
-        {
-            Bridge.Instance.Fan.GpuFanSetSpeed((byte)speedByte);
             Logger.Info($"GPU Temp: {st.Filtered:F1}°C | GPU Fan Applied: {rpm} RPM{curveNote}");
-        }
         // 旧律的 FanState 锚点/请求值在伺服律下没有意义, 但 LastAppliedByte 保持同步,
         // 让两套律在用户切换时无缝衔接(切换后的第一拍从当前实际转速出发)。
         lock (_states)
@@ -1187,16 +1198,21 @@ public class AutoFanControl : IDisposable
         var curveNote = Math.Abs(curveTemp - decisionTemp) >= 0.5f
             ? $" | 查表温度: {curveTemp:F1}°C"
             : "";
+        var ok = type == FanType.CPU
+            ? Bridge.Instance.Fan.CpuFanSetSpeed((byte)speedByte)
+            : Bridge.Instance.Fan.GpuFanSetSpeed((byte)speedByte);
+        if (!ok)
+        {
+            // 写失败: 锚点与 LastAppliedByte 都不能前进 —— 不灵敏带会以为硬件已经是这个值,
+            // 于是既不再重试、也不允许降速。下一拍按当前温度重新判定。
+            LogWriteFailure(type, rpm);
+            return;
+        }
+
         if (type == FanType.CPU)
-        {
-            Bridge.Instance.Fan.CpuFanSetSpeed((byte)speedByte);
             Logger.Info($"CPU Temp: {decisionTemp:F1}°C | CPU Fan Applied: {rpm} RPM{curveNote}");
-        }
         else
-        {
-            Bridge.Instance.Fan.GpuFanSetSpeed((byte)speedByte);
             Logger.Info($"GPU Temp: {decisionTemp:F1}°C | GPU Fan Applied: {rpm} RPM{curveNote}");
-        }
 
         lock (_states)
         {
@@ -1205,6 +1221,26 @@ public class AutoFanControl : IDisposable
             state.LastAppliedByte = speedByte;
             state.ReleaseRequestByte = speedByte;
         }
+    }
+
+    /// <summary>
+    /// 风扇写入失败的告警。按风扇节流: 控制环每拍都会重试, 不节流会每秒刷一条。
+    /// 安全事件按日志约定记 WARN 及以上。
+    /// </summary>
+    private void LogWriteFailure(FanType type, int rpm)
+    {
+        var now = Environment.TickCount64;
+        lock (_lastWriteFailLogMs)
+        {
+            if (_lastWriteFailLogMs.TryGetValue(type, out var last) &&
+                now - last < WriteFailLogIntervalMs)
+                return;
+            _lastWriteFailLogMs[type] = now;
+        }
+
+        var which = type == FanType.CPU ? "CPU" : "GPU";
+        Logger.Warn($"{which} 风扇转速 {rpm} RPM 写入 EC 失败, 本拍不计入已应用状态" +
+                    "(详见 EC 护栏日志); 下一拍会重新判定并重试");
     }
     /// <summary>
     /// 风扇配置指纹 —— 只覆盖控制律真正读到的项(两条曲线 / 噪音档 / 合并开关 / 两个时间常数 / 控制律开关)。
@@ -1317,7 +1353,8 @@ public class AutoFanControl : IDisposable
 
     public void Dispose()
     {
-        Stop();
-        _cts?.Dispose();
+        // 循环没停下来时不能释放 CancellationTokenSource: 它还在被 Task.Delay 使用。
+        if (Stop().Success)
+            _cts?.Dispose();
     }
 }
