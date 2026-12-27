@@ -3,6 +3,17 @@ import useStore, { HomeCardType } from '@/stores'
 import { computed } from 'vue'
 
 const store = useStore()
+
+// 路由就绪时，上次停留的页面可能还在加载。首次页面挂载即撤遮罩，无需固定等待。
+function onPageReady() {
+  const loader = document.getElementById('app-loader')
+  if (!loader) return
+  loader.remove()
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => window.chrome?.webview?.postMessage('frontend-ready'))
+  })
+}
+
 const currentComponent = computed(() => {
   for (const i of HomeCardType) {
     if (i.id === store.SwitchPages) {
@@ -20,7 +31,7 @@ const currentComponent = computed(() => {
 
 <template>
   <div class="rightSide relative">
-    <Suspense>
+    <Suspense @resolve="onPageReady">
       <template #default>
         <component :is="currentComponent" :key="store.$state.SwitchPages" />
       </template>

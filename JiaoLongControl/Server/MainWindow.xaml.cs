@@ -23,8 +23,9 @@ namespace JiaoLongControl.Server
         private const string VirtualHost = "app.localhost";
         private const string AppHostUrl = "https://" + VirtualHost + "/index.html";
 
+        private readonly App _app;
         private Hardcodet.Wpf.TaskbarNotification.TaskbarIcon _taskbarIcon = null!;
-        private string _webRoot = string.Empty;
+        private readonly string _webRoot = Path.Combine(AppContext.BaseDirectory, "WebRoot");
         private WebView2? _webView;
         // 是否已销毁：仅表示 WebView 对象的有无，不能代表 CoreWebView2 已初始化完成。
         // CoreWebView2 是异步初始化的，因此判断"能否使用"必须看 SafeCore(_webView) 是否为 null。
@@ -44,20 +45,22 @@ namespace JiaoLongControl.Server
         // 离屏预热: 自启隐藏启动时把窗口显示到屏幕外, 界面加载完后 Hide + Suspend 收回托盘;
         // 用户点托盘只需"恢复位置 + Show + Resume"。坐标取远小于任何虚拟桌面范围的负值。
         private const int OffScreenCoordinate = -32000;
+        private bool _openedFromTray;
         private bool _offScreenPrewarm; // 预热中/尚未被用户打开
         private bool _prewarmed;        // 已完成 Hide + Suspend 收尾
+        private TaskCompletionSource? _firstFrame;
         private long _resumeAt;         // Resume 时刻, 用于测量"点击托盘 → 前端恢复渲染"
         // ProcessFailed 处理器引用：ConfigureWebView 订阅、DestroyWebView 注销，保证重建后旧回调不再触发
         private EventHandler<CoreWebView2ProcessFailedEventArgs>? _processFailedHandler;
 
         // 冷启动优化: WebView2 环境创建(拉起 msedgewebview2.exe、准备用户数据目录)是启动阶段最贵的
-        // 串行等待之一。提前在 App.OnStartup 里发起, 与热键订阅/托盘/窗口创建重叠, 而不是等窗口
+        // 串行等待之一。前台在窗口构造前发起, 与热键订阅/托盘/窗口创建重叠, 而不是等窗口
         // 显示后才发起。失败/超时由重试路径 ResetEnvironmentTask 丢弃, 不缓存故障任务。
         private static readonly object EnvLock = new();
         private static Task<CoreWebView2Environment>? _envTask;
 
         /// <summary>发起（或复用进行中的）WebView2 环境创建任务。</summary>
-        internal static Task<CoreWebView2Environment> EnsureEnvironmentTask()
+        private static Task<CoreWebView2Environment> EnsureEnvironmentTask()
         {
             lock (EnvLock)
             {
@@ -85,14 +88,20 @@ namespace JiaoLongControl.Server
             }
         }
 
-        public MainWindow(bool startHidden = false)
+        internal MainWindow(App app, string theme, bool startHidden)
         {
+            _app = app;
+            if (!startHidden)
+            {
+                // 创建环境必须在 UI 线程。同步失败也交给 InitializeWebViewAsync 的重试和错误界面。
+                try { _ = EnsureEnvironmentTask(); }
+                catch (Exception ex) { Logger.Warn("提前创建 WebView2 环境失败", ex); }
+            }
             InitializeComponent();
-            // 配置已在 App.OnStartup 初始化完成, 此处解析主题并先于 WebView 创建着色, 避免启动闪色
-            _isLight = UiTheme.IsLight(Bridge.Instance.Config.App.Theme);
+            _isLight = UiTheme.IsLight(theme);
             ApplyThemeColors();
-            InitializePaths();
             InitializeTray();
+            Logger.Info($"启动计时: 托盘就绪 {App.StartupClock.ElapsedMilliseconds}ms");
 
             // 自启隐藏(--boot)时窗口不会 Show, 构造期不建 WebView: 隐藏窗口里 HwndHost 还没有 HWND,
             // 此时发起 WebView2 初始化只会超时重试(3 次 × 15s)并留下一块错误遮罩, 用户点托盘图标时
@@ -103,45 +112,14 @@ namespace JiaoLongControl.Server
 
             Logger.Info($"启动计时: 主窗口构造完成 {App.StartupClock.ElapsedMilliseconds}ms");
 
-            // 启动后立刻在后台恢复开机策略，不依赖窗口显示。
-            // 注意：--boot 隐藏启动时 App.OnStartup 不会 Show 本窗口，Loaded 事件永远不触发，
-            // 若把 SelfStart 放在 Loaded 里策略将永不应用。后台线程避免驱动加载/WMI 查询阻塞窗口显示。
-            _ = RunSelfStartAsync();
-
             Closing += OnClosing;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
         }
 
-        /// <summary>在后台应用开机自启策略，异常不外泄。</summary>
-        private static async Task RunSelfStartAsync()
-        {
-            try
-            {
-                await Task.Run(() => new SelfStart());
-            }
-            catch (Exception ex)
-            {
-                Logger.Error("SelfStart 执行异常", ex);
-            }
-        }
-
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
-            // 当系统从休眠/睡眠中恢复时，在后台重新应用开机策略
             if (e.Mode == PowerModes.Resume)
-            {
-                _ = Task.Run(() =>
-                {
-                    try
-                    {
-                        new SelfStart(isResume: true);
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Error("恢复后 SelfStart 执行异常", ex);
-                    }
-                });
-            }
+                Dispatcher.InvokeAsync(_app.ResumePolicies);
         }
 
         #region 初始化
@@ -166,15 +144,6 @@ namespace JiaoLongControl.Server
             }
         }
 
-        private void InitializePaths()
-        {
-            var exeDir = Path.GetDirectoryName(
-                Process.GetCurrentProcess().MainModule!.FileName!
-            )!;
-
-            _webRoot = Path.Combine(exeDir, "WebRoot");
-        }
-
         private void CreateWebView()
         {
             // 存在未销毁的 WebView 时拒绝新建，避免重复创建。注意：_webViewDestroyed 为 false
@@ -184,6 +153,7 @@ namespace JiaoLongControl.Server
 
             int generation = ++_webViewGeneration;
             _processFailCount = 0;
+            _firstFrame = _offScreenPrewarm ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
 
             // 【坑】WebView2 是 HwndHost(独立子窗口), 绝不能在构造期把它设成 Hidden 再改回 Visible:
             // 隐藏期间 WPF 不会建(或会销毁)那个子窗口, 之后再切 Visible 内容永远画不出来 ——
@@ -233,7 +203,7 @@ namespace JiaoLongControl.Server
             {
                 try
                 {
-                    // 环境创建已在 App.OnStartup 提前发起（见 EnsureEnvironmentTask），这里只等结果。
+                    // 前台复用构造时已发起的任务，托盘启动到首次显示时才创建。
                     // 超时/失败时丢弃该任务以便重试，避免把故障任务缓存住。
                     var envTask = EnsureEnvironmentTask();
                     var envDone = await Task.WhenAny(envTask, Task.Delay(TimeSpan.FromSeconds(15)));
@@ -256,9 +226,15 @@ namespace JiaoLongControl.Server
                     if (generation != _webViewGeneration || _webViewDestroyed)
                         return;
 
+                    Logger.Info($"启动计时: WebView2 环境就绪 {App.StartupClock.ElapsedMilliseconds}ms");
+                    // 驱动与浏览器并行启动，绑定 COM 对象前才需要二者都就绪。
+                    try { await _app.HardwareReady; }
+                    catch { return; } // 由 App 统一报告启动失败
+                    if (generation != _webViewGeneration || _webViewDestroyed || _isShuttingDown)
+                        return;
+
                     ConfigureWebView(view, generation);
                     Bridge.Instance.InitWebView(SafeCore(view)!);
-                    Logger.Info($"启动计时: WebView2 环境就绪 {App.StartupClock.ElapsedMilliseconds}ms");
 
                     envReady = true;
                 }
@@ -290,6 +266,15 @@ namespace JiaoLongControl.Server
             // 避免虚拟域名命中旧版 index.html 而引用到已不存在的旧资源。
             // 位置很关键: 放在导航之后 —— 既不再挡住首屏, 也保住了正常启动时的磁盘缓存。
             _ = ClearDiskCacheOnVersionChangeAsync(view, generation);
+
+            // 首屏信号可能先于 NavigationCompleted。两者都到齐再挂起，避免打断导航。
+            // 窗口完全离屏时 Chromium 可能暂停动画帧，保留超时退路。
+            if (generation == _webViewGeneration && !_webViewDestroyed && _firstFrame is { } frame)
+            {
+                await Task.WhenAny(frame.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+                if (generation == _webViewGeneration && !_webViewDestroyed)
+                    await FinishPrewarmAsync();
+            }
         }
 
         /// <summary>
@@ -318,6 +303,7 @@ namespace JiaoLongControl.Server
                     Logger.Warn("清理 WebView2 磁盘缓存超时, 下次启动重试");
                     return;
                 }
+                await clearTask;
                 File.WriteAllText(marker, version);
                 Logger.Info("应用版本变化: 已清理 WebView2 磁盘缓存");
             }
@@ -344,8 +330,10 @@ namespace JiaoLongControl.Server
             core.NavigationCompleted += handler;
             try
             {
+                // 同版本覆盖安装也会更换分包哈希。只在入口文件发生变化时刷新 URL。
+                var index = Path.Combine(_webRoot, "index.html");
                 view.Source = Directory.Exists(_webRoot)
-                    ? new Uri(AppHostUrl)
+                    ? new Uri($"{AppHostUrl}?v={File.GetLastWriteTimeUtc(index).Ticks}")
                     : new Uri("http://localhost:5173");
 
                 var finished = await Task.WhenAny(tcs.Task, Task.Delay(timeout)) == tcs.Task;
@@ -433,7 +421,6 @@ namespace JiaoLongControl.Server
                     _processFailCount = 0;
                     _recreateCount = 0;
                     RemoveErrorOverlay();
-                    _ = FinishPrewarmAsync(); // 预热模式下: 界面已就绪, 收回托盘并挂起
                 }
             };
 
@@ -657,17 +644,22 @@ namespace JiaoLongControl.Server
         /// 必须走这里而不是被强杀 —— 强杀不会执行 EcGuard 恢复与驱动卸载,
         /// 会把内核驱动留在半挂起状态, 让下一次启动卡死在 Bridge 初始化。
         /// </summary>
-        private void ExitApplication()
+        private async void ExitApplication()
         {
             if (_isShuttingDown)
                 return;
             try
             {
-                _allowClose = true; // 否则 OnClosing 会拦截并隐藏到托盘
                 _isShuttingDown = true;
+                SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                var stopped = _app.StopStartupAsync();
+                Hide();
                 DestroyWebView();
+                // 托盘可能比硬件先就绪。退出时不能在恢复策略仍写硬件的过程中卸载驱动。
+                await stopped;
+                _allowClose = true;
                 _taskbarIcon.Dispose();
-                Application.Current.Shutdown();
+                _app.Shutdown();
             }
             catch (Exception ex)
             {
@@ -756,6 +748,11 @@ namespace JiaoLongControl.Server
                 else if (message == "window-close")
                 {
                     Close();
+                }
+                else if (message == "frontend-ready" && ReferenceEquals(sender, SafeCore(_webView)))
+                {
+                    Logger.Info($"启动计时: 首屏渲染就绪 {App.StartupClock.ElapsedMilliseconds}ms");
+                    _firstFrame?.TrySetResult();
                 }
                 else if (message == "frontend-visible")
                 {
@@ -873,12 +870,22 @@ namespace JiaoLongControl.Server
 
         #region 窗口控制
 
+        /// <summary>登录先让托盘和控制服务就绪。用户提前打开时立即加载，之后不再离屏显示。</summary>
+        internal async Task SchedulePrewarmAsync()
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10));
+            try { await _app.HardwareReady; }
+            catch { return; } // 失败提示由 App 负责
+            if (!_openedFromTray && !_isShuttingDown)
+                StartOffScreenPrewarm();
+        }
+
         /// <summary>
         /// 离屏预热: 把窗口显示到任何显示器都够不到的位置, 让 WebView2 与前端在后台真正跑起来。
         /// 必须真的 Show() —— 窗口没显示时 HwndHost 没有 HWND, WebView2 根本初始化不了(见构造函数注释);
         /// 同时 ShowInTaskbar=false / ShowActivated=false, 用户看不到也不会被抢焦点。
         /// </summary>
-        internal void StartOffScreenPrewarm()
+        private void StartOffScreenPrewarm()
         {
             try
             {
@@ -894,9 +901,7 @@ namespace JiaoLongControl.Server
             }
             catch (Exception ex)
             {
-                Logger.Error("离屏预热失败, 退回普通显示", ex);
-                _offScreenPrewarm = false;
-                ShowMainWindow();
+                Logger.Error("离屏预热失败，保留托盘，等待用户打开", ex);
             }
         }
 
@@ -919,10 +924,6 @@ namespace JiaoLongControl.Server
             _prewarmed = true;
             try
             {
-                // 再等一拍: 页面 mount 之后还有一次布局与首次取数, 提前挂起会留下一张半成品
-                await Task.Delay(600);
-                if (!_offScreenPrewarm || _isShuttingDown)
-                    return; // 期间用户已经点开 → 不要藏
                 Hide();
                 await SuspendWebViewAsync();
                 Logger.Info($"启动计时: 离屏预热完成并已挂起 {App.StartupClock.ElapsedMilliseconds}ms");
@@ -939,12 +940,17 @@ namespace JiaoLongControl.Server
             await Task.Delay(TimeSpan.FromSeconds(20));
             if (!_offScreenPrewarm || _prewarmed || _isShuttingDown)
                 return;
-            Logger.Warn("离屏预热超时未完成, 直接收回托盘");
-            await FinishPrewarmAsync();
+            Logger.Warn("离屏预热超时，收回托盘并在用户打开时重新加载");
+            // 导航会唤醒已经挂起的 WebView。销毁未就绪实例，避免超时后继续在后台运行。
+            Hide();
+            DestroyWebView();
         }
 
         private void ShowMainWindow()
         {
+            if (_isShuttingDown)
+                return;
+            _openedFromTray = true;
             // 必须先显示窗口，再处理 WebView 的恢复/重建。
             // 自启隐藏启动时窗口是在屏幕外预热好的, 显示前先把位置挪回主屏居中。
             if (_offScreenPrewarm)

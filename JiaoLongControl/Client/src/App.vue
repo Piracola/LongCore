@@ -29,17 +29,6 @@ let stopPolling: () => void
 let stopFanPolling: () => void
 let stopTelemetry: () => void
 
-function hideAppLoader() {
-  const loader = document.getElementById('app-loader')
-  if (loader) {
-    loader.classList.add('fade-out')
-    // 0.16s 淡出(见 index.html)。原来等 0.45s 才移除, 遮罩白占着屏幕多挡一帧
-    setTimeout(() => {
-      loader.remove()
-    }, 200)
-  }
-}
-
 /** 挂起恢复(重新可见)时回报宿主一次: "点击托盘 → 界面恢复渲染"的可测信号。 */
 function onVisibilityChange() {
   if (document.hidden) return
@@ -98,9 +87,6 @@ onMounted(() => {
   // 主动拉取一次配置以尽早应用主题(fetchPromise 去重, 不会与页面内请求重复)
   void configStore.fetchConfig()
   void hydratePerformanceMode()
-  setTimeout(() => {
-    hideAppLoader()
-  }, 300)
 })
 
 onUnmounted(() => {

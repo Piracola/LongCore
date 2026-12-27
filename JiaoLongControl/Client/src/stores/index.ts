@@ -1,12 +1,8 @@
 import { defineStore } from 'pinia'
 import { markRaw, type Component } from 'vue'
+import { lazyView } from '@/components/common/lazyView'
 import { ChartLine, Cpu, Home, Microchip, MonitorCog, Settings } from '@lucide/vue'
 import HOME_Page from '@/pages/Home.vue'
-import CPU_Page from '@/pages/CPU.vue'
-import Settings_Page from '@/pages/Settings.vue'
-import GPU_Page from '@/pages/GPU.vue'
-import RyzenSmu_Page from '@/pages/RyzenSmu.vue'
-import FanCurveEditor from '@/pages/FanCurveEditor.vue'
 import { migratePageId, type PageGroup, type PageId } from '@/stores/pageIds'
 
 export type { PageGroup, PageId }
@@ -45,6 +41,13 @@ export interface HomeCardItem {
   icon: Component
   page: Component
 }
+
+// 概览直接随入口加载，其他页只在恢复上次页面或首次进入时加载。组件定义跨切页复用。
+const CPU_Page = lazyView(() => import('@/pages/CPU.vue'))
+const Settings_Page = lazyView(() => import('@/pages/Settings.vue'))
+const GPU_Page = lazyView(() => import('@/pages/GPU.vue'))
+const RyzenSmu_Page = lazyView(() => import('@/pages/RyzenSmu.vue'))
+const FanCurveEditor = lazyView(() => import('@/pages/FanCurveEditor.vue'))
 
 const HomeCardType: HomeCardItem[] = [
   { id: 'home', title: '概览', group: 'overview', icon: markRaw(Home), page: HOME_Page },

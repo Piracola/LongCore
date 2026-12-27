@@ -15,15 +15,12 @@
  * 主题切换重绘由 chartTheme（theme/theme.ts）驱动。
  */
 import { computed, ref } from 'vue'
-import VChart from 'vue-echarts'
-import { use } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { LineChart } from 'echarts/charts'
-import { AxisPointerComponent, GridComponent, TooltipComponent } from 'echarts/components'
+import { lazyView } from './lazyView'
 import { chartTheme } from '@/theme/theme'
 import type { TrendSeries } from '@/utils/chart'
 
-use([CanvasRenderer, LineChart, GridComponent, TooltipComponent, AxisPointerComponent])
+// 读到首个有效样本再载入 ECharts，图表加载不阻塞页面的 Suspense。
+const VChart = lazyView(() => import('./trendRenderer'), '图表')
 
 const props = withDefaults(
   defineProps<{
@@ -294,12 +291,9 @@ const option = computed(() => {
         >
       </button>
     </div>
-    <VChart
-      v-if="anyData && visibleSeries.length > 0"
-      :option="option"
-      autoresize
-      :style="{ height: height + 'px' }"
-    />
+    <div v-if="anyData && visibleSeries.length > 0" :style="{ height: height + 'px' }">
+      <VChart :option="option" autoresize />
+    </div>
     <div v-else class="trend-empty" :style="{ height: height + 'px' }">
       {{ visibleSeries.length === 0 && anyData ? '所有序列已隐藏，点击图例恢复。' : emptyText }}
     </div>

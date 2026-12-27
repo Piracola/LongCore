@@ -13,22 +13,18 @@ namespace JiaoLongControl.Server.Interop
         private static readonly log4net.ILog Logger =
             log4net.LogManager.GetLogger(typeof(Bridge));
 
-        private static readonly System.Lazy<Bridge> _instance = new(() => new());
+        private static volatile Bridge? _instance;
 
-        /// <summary>
-        /// 全局单例。**首次访问会构造全部控制器并加载 EC 驱动、写 EC 0x1060** ——
-        /// 退出路径必须先问 <see cref="IsCreated"/>, 不能为了"清理"去碰它:
-        /// --quit 与第二实例原本就是这样意外加载并删除了与官方控制中心共用的驱动服务。
-        /// </summary>
-        public static Bridge Instance => _instance.Value;
+        // 只由 App 的启动任务构造。读取配置、创建窗口和 --quit 均不能隐式加载 EC 驱动。
+        internal static void Initialize(JiaoLongConfig config) => _instance = new Bridge(config);
 
-        /// <summary>实例是否已被构造。退出清理据此决定要不要碰驱动。</summary>
-        public static bool IsCreated => _instance.IsValueCreated;
+        public static Bridge Instance => _instance ?? throw new InvalidOperationException("硬件桥接尚未初始化");
+
+        public static bool IsCreated => _instance != null;
 
         internal static void DisposeIfCreated()
         {
-            if (_instance.IsValueCreated)
-                _instance.Value.Dispose();
+            _instance?.Dispose();
         }
 
         private bool _disposed;
@@ -38,14 +34,11 @@ namespace JiaoLongControl.Server.Interop
 
         private readonly object _configLock = new();
         private Timer _saveTimer;
-        internal JiaoLongConfig Config { get; private set; } = null!;
+        internal JiaoLongConfig Config { get; private set; }
 
-        public Bridge()
+        private Bridge(JiaoLongConfig config)
         {
-            Config = ConfigSerializer.Load();
-            // 日志策略在配置就绪后立即生效。放在 Bridge 构造函数里而不是 App.OnStartup:
-            // ConfigSerializer.Load() 本身就会写日志(越界收敛等), 尽早应用才能覆盖它。
-            LogRuntime.Apply(Config.Log);
+            Config = config;
             _saveTimer = new Timer(
                 _ => FlushIfDirty(),
                 null,

@@ -208,33 +208,18 @@ public static class ConfigSerializer
         }
     }
 
-    public static void Initialize(string version)
+    /// <summary>只读一次启动配置。窗口与硬件控制器共用迁移、校验后的结果。</summary>
+    public static JiaoLongConfig Initialize(string version)
     {
-        // 如果配置文件不存在
-        if (!File.Exists(ConfigPath))
-        {
-            Save(new JiaoLongConfig { Version = version });
-        }
-
         var existing = Load();
-        // 如果配置文件版本字段不存在 删除重建
-        if (string.IsNullOrWhiteSpace(existing.Version))
-        {
-            if (File.Exists(ConfigPath))
-            {
-                File.Delete(ConfigPath);
-            }
-            Save(new JiaoLongConfig { Version = version });
-        }
-        // 如果配置文件存在但版本不一致
-        if (existing.Version != version )
-        {
+        // 文件不存在时 Load 已返回出厂配置；缺少版本号也按无损迁移处理。
+        if (existing.Version != version || !File.Exists(ConfigPath))
             Update(existing, version);
-        }
 
         // 逃生舱: 把用户对硬件写入闸门的取舍告知闸门。
         // 这一行不能省 —— 否则安全机制判断有误时, 用户只能重新编译才能绕过。
         Core.Services.HwWriteGate.Configure(existing.Safety?.WriteGateEnabled ?? true);
+        return existing;
     }
 
     public static void Update(JiaoLongConfig LowConfig, string version)
@@ -278,6 +263,10 @@ public static class ConfigSerializer
 
     private static void MigrateLegacyCpuProfiles(string yaml, JiaoLongConfig config)
     {
+        // 当前格式没有这三个旧档位，避免每次冷启动再反序列化一遍整份 YAML。
+        if (!yaml.Contains("Default") && !yaml.Contains("Performance") && !yaml.Contains("Saving"))
+            return;
+
         LegacyConfig? legacy;
         try
         {

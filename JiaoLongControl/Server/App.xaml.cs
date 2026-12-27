@@ -3,6 +3,8 @@ using System.Reflection;
 using Microsoft.Win32;
 using System.Windows;
 using JiaoLongControl.Server.Interop;
+using JiaoLongControl.Server.Core.Controllers;
+using JiaoLongControl.Server.Core.Models;
 using JiaoLongControl.Server.Core.Utils;
 using log4net;
 using log4net.Config;
@@ -14,20 +16,25 @@ namespace JiaoLongControl.Server
         private static Mutex? _mutex;
         private EventWaitHandle? _quitEvent;
         private MainWindow? _mainWindow;
-        private bool _startupOk;
+        private volatile bool _startupOk;
+        private readonly CancellationTokenSource _exiting = new();
+        private Task _hotkeyStartup = Task.CompletedTask;
+        private Task _resume = Task.CompletedTask;
+        internal Task HardwareReady { get; private set; } = Task.CompletedTask;
         private readonly ILog Logger = LogManager.GetLogger(typeof(App));
 
         /// <summary>安装器用它请求正在运行的实例优雅退出(见 --quit 处理)。</summary>
         internal const string QuitEventName = "LongCore_Quit_Request";
 
         /// <summary>启动耗时计时。冷启动白屏排查用：各阶段打点见 App.OnStartup 与 MainWindow。</summary>
-        internal static readonly Stopwatch StartupClock = Stopwatch.StartNew();
+        internal static readonly Stopwatch StartupClock = new();
 
         /// <summary>应用版本（AssemblyMetadata AppVersion），版本变化时才清理 WebView2 磁盘缓存。</summary>
         internal static string Version { get; private set; } = "0.0.0";
 
-        protected override void OnStartup(StartupEventArgs e)
+        protected override async void OnStartup(StartupEventArgs e)
         {
+            StartupClock.Start();
             XmlConfigurator.Configure();
 
             // 开机段诊断: 整个启动链里只有这一条能跨"内核启动"这条线。
@@ -73,9 +80,6 @@ namespace JiaoLongControl.Server
             }
 
             Version = version;
-            ConfigSerializer.Initialize(version);
-            Logger.Info($"启动计时: 配置装载完成 {StartupClock.ElapsedMilliseconds}ms");
-
             // 全局异常兜底：任何未处理异常都记录日志，避免闪退后无迹可查
             AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             {
@@ -101,57 +105,38 @@ namespace JiaoLongControl.Server
 
             base.OnStartup(e);
 
-            // EC 护栏: 若上次运行硬崩溃时手动风扇模式仍接管 EC, 尽早恢复自动模式。
-            // Bridge.Instance 首次访问会构造驱动实例, 放后台线程避免阻塞窗口启动。
-            Task.Run(() => Core.Services.EcGuard.RecoverIfNeeded());
-
-            // 冷启动优化: 提前发起 WebView2 环境创建(最贵的一次串行等待), 让它与下面的启动工作重叠
-            _ = JiaoLongControl.Server.MainWindow.EnsureEnvironmentTask();
-
-            // Fn 热键监听(HID_EVENT20): 接管性能模式切换键, 其余键保持固件默认。
-            // 订阅 root\WMI 事件在冷启动时可能耗时数百毫秒到数秒 —— 放后台线程, 不再阻塞窗口创建,
-            // 否则用户看到的就是"点了图标半天不出窗口"。热键在界面出现前也不存在被按的可能。
-            Task.Run(() =>
-            {
-                try
-                {
-                    Bridge.Instance.Hotkey.Start();
-                }
-                catch (Exception ex)
-                {
-                    Logger.Error("热键监听启动异常: " + ex.Message, ex);
-                }
-            });
-
-            // 过温看门狗(L3 保护): CPU ≥98℃ 持续 10s 只降功耗(关睿频 + 自定义功耗开着时下调温度墙),
-            // 回落 92℃ 持续 30s 后恢复触发前的功耗设置。风扇转速一律不动(机主 2026-12-25 决定)
-            Core.Services.ThermalWatchdog.Start();
-
-            Task.Run(async () =>
-            {
-                var updater = new InnoUpdater(version);
-                await updater.CheckForUpdatesAsync();
-            });
-
             _ = StartupWatchdogAsync();
-
-            bool startInTray;
-            MainWindow mainWindow;
             try
             {
-                startInTray = Environment.GetCommandLineArgs()
-                    .Any(arg => arg.Equals("--boot", StringComparison.OrdinalIgnoreCase)) &&
-                    Bridge.Instance.Config.App.BootMinimized;
+                var config = ConfigSerializer.Initialize(version);
+                LogRuntime.Apply(config.Log);
+                Logger.Info($"启动计时: 配置装载完成 {StartupClock.ElapsedMilliseconds}ms");
+                var startInTray = bootArg && config.App.BootMinimized;
 
-                // startInTray 决定构造期建不建 WebView: 隐藏窗口里 HwndHost 没有 HWND, 建了也初始化不了
-                mainWindow = new MainWindow(startInTray);
-                _mainWindow = mainWindow;
+                // 窗口和 WebView2 与硬件并行初始化。EC 崩溃恢复、开机策略、开放写入依次完成。
+                HardwareReady = Task.Run(() => InitializeHardware(config));
+                _mainWindow = new MainWindow(this, config.App.Theme, startInTray);
+
+                if (startInTray)
+                    _ = _mainWindow.SchedulePrewarmAsync();
+                else
+                {
+                    _mainWindow.Show();
+                    Logger.Info($"启动计时: 主窗口已显示 {StartupClock.ElapsedMilliseconds}ms");
+                }
+
+                await HardwareReady;
+                _startupOk = true;
+                if (!_exiting.IsCancellationRequested)
+                    _ = RunMaintenanceAsync(_exiting.Token);
             }
             catch (Exception ex)
             {
-                // 绝不能让这里悄悄失败: 否则进程活着、没有窗口、没有托盘图标, 还占着互斥体,
-                // 用户只会看到"程序已在运行中", 安装器也停不掉它。
-                Logger.Fatal("启动失败(窗口未能创建), 进程退出: " + ex, ex);
+                _startupOk = true; // 已明确失败，不再弹第二个超时提示
+                Logger.Fatal("启动失败，进程退出", ex);
+                if (_exiting.IsCancellationRequested)
+                    return;
+                _exiting.Cancel();
                 try
                 {
                     MessageBox.Show(
@@ -160,26 +145,94 @@ namespace JiaoLongControl.Server
                         MessageBoxButton.OK,
                         MessageBoxImage.Error);
                 }
-                catch
+                finally
                 {
+                    if (_mainWindow != null)
+                        _mainWindow.ExitFromOutside();
+                    else
+                    {
+                        await StopStartupAsync();
+                        Shutdown();
+                    }
                 }
-                Current.Shutdown();
+            }
+        }
+
+        private void InitializeHardware(JiaoLongConfig config)
+        {
+            Bridge.Initialize(config);
+            Core.Services.EcGuard.RecoverIfNeeded();
+            if (_exiting.IsCancellationRequested)
                 return;
-            }
+            Core.Services.ThermalWatchdog.Start();
+            Logger.Info($"启动计时: 硬件桥接与 EC 护栏就绪 {StartupClock.ElapsedMilliseconds}ms");
 
-            if (startInTray)
+            // 恢复封顶中途切档可能关闭命令 23。等温度墙与风扇的事务完整收尾才接受按键和前端写入。
+            RestorePolicies(isResume: false);
+            Logger.Info($"启动计时: 开机策略执行结束 {StartupClock.ElapsedMilliseconds}ms");
+            // WMI 订阅可能耗时数秒，不让界面等它。
+            _hotkeyStartup = Task.Run(() =>
             {
-                // 自启隐藏启动: 不给用户弹窗, 但立刻在屏幕外把界面真正加载好再挂起 ——
-                // 用户点托盘时只剩"恢复位置 + Show + Resume", 而不是等一次完整冷启动(~1s)。
-                mainWindow.StartOffScreenPrewarm();
-            }
-            else
-            {
-                mainWindow.Show();
-                Logger.Info($"启动计时: 主窗口已显示 {StartupClock.ElapsedMilliseconds}ms");
-            }
+                if (_exiting.IsCancellationRequested)
+                    return;
+                try
+                {
+                    Bridge.Instance.Hotkey.Start();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("热键监听启动异常", ex);
+                }
+            });
+        }
 
-            _startupOk = true;
+        private void RestorePolicies(bool isResume)
+        {
+            if (_exiting.IsCancellationRequested)
+                return;
+            try
+            {
+                _ = new SelfStart(isResume);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(isResume ? "唤醒后恢复策略异常" : "开机恢复策略异常", ex);
+            }
+        }
+
+        internal void ResumePolicies()
+        {
+            // 在 Dispatcher 上串联唤醒、退出，避免两次恢复重叠，或卸载驱动时仍在写入。
+            if (_exiting.IsCancellationRequested || !_resume.IsCompleted)
+                return;
+            _resume = Task.Run(async () =>
+            {
+                await HardwareReady;
+                RestorePolicies(isResume: true);
+            });
+        }
+
+        internal async Task StopStartupAsync()
+        {
+            _exiting.Cancel();
+            // 初始化异常由 OnStartup 统一处理。先等它结束，再读取它创建的热键订阅任务。
+            await HardwareReady.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(_resume, _hotkeyStartup).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        private static async Task RunMaintenanceAsync(CancellationToken exiting)
+        {
+            try
+            {
+                // 计划任务维护和联网检查都不参与首屏或控制循环，避开登录时的磁盘和网络争用。
+                await Task.Delay(TimeSpan.FromSeconds(5), exiting).ConfigureAwait(false);
+                AutoStartController.UpgradeLegacyDelay();
+                await Task.Delay(TimeSpan.FromSeconds(25), exiting);
+                await new InnoUpdater(Version).CheckForUpdatesAsync();
+            }
+            catch (OperationCanceledException) when (exiting.IsCancellationRequested)
+            {
+            }
         }
 
         /// <summary>
@@ -213,10 +266,10 @@ namespace JiaoLongControl.Server
         /// </summary>
         private async Task StartupWatchdogAsync()
         {
-            await Task.Delay(TimeSpan.FromSeconds(40));
+            await Task.Delay(TimeSpan.FromSeconds(40)).ConfigureAwait(false);
             if (_startupOk)
                 return;
-            Logger.Fatal("启动超时: 40s 内窗口未创建(Bridge/驱动初始化被阻塞?), 强制结束进程");
+            Logger.Error("启动超时: 40s 内窗口或硬件桥接未就绪");
             try
             {
                 MessageBox.Show(
@@ -229,7 +282,8 @@ namespace JiaoLongControl.Server
             {
                 // UI 线程可能已阻塞, 弹窗失败也要退出
             }
-            Environment.Exit(1); // UI 线程已不可用, 不能走 Current.Shutdown()
+            if (!_startupOk) // 用户阅读提示期间可能已完成初始化
+                Environment.Exit(1);
         }
 
         /// <summary>监听外部退出请求(安装器 --quit), 派发到 UI 线程, 走与托盘「退出」相同的路径。</summary>
@@ -302,11 +356,11 @@ namespace JiaoLongControl.Server
         {
             try
             {
+                _exiting.Cancel();
                 Core.Services.EcGuard.MarkProcessExiting();
                 Core.Services.ThermalWatchdog.Stop();
 
-                // --quit 与第二实例路径不该为了"清理"去构造 Bridge: 首次访问会加载 EC 驱动、
-                // 写 EC 0x1060, 退出时还会停止并删除与官方控制中心共用的驱动服务。
+                // --quit、第二实例和初始化失败路径没有驱动需要释放。
                 if (!Bridge.IsCreated)
                     return;
 

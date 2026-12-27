@@ -67,7 +67,7 @@ async function onMinimizedChange(next: string | number | boolean) {
   <div class="contents space-y-3">
     <setting-card-component
       title="开机自启"
-      description="允许 JiaoLongControl 随 Windows 操作系统启动而自动运行，确保各类硬件优化策略与自定义风扇曲线实时生效。"
+      description="登录 Windows 时启动 LongCore，自动应用你已开启的硬件策略。"
     >
       <template #extra>
         <a-switch
@@ -88,7 +88,7 @@ async function onMinimizedChange(next: string | number | boolean) {
     <setting-card-component
       v-if="autoStart"
       title="自启时最小化"
-      description="随开机自动启动时自动最小化到系统托盘，不弹出主界面，保持桌面清爽干净。"
+      description="登录后先在托盘运行，稍后在后台加载界面。双击托盘图标可随时打开。"
     >
       <template #extra>
         <a-switch
