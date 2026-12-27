@@ -143,24 +143,43 @@ export function useAppliedFeatures() {
    * 不引入新机制：按钮在 `loading` 期间已禁用，这里再挡住程序化调用。
    */
   let inflight: Promise<void> | null = null
+  let modeChanged = false
 
-  async function refresh(): Promise<void> {
-    if (inflight) return inflight
+  async function readSnapshot(modeOnly: boolean) {
+    // 切档可能改写自定义功耗及 Windows 电源计划，不必重查计划任务、灯光和显卡。
+    const items = APPLIED_FEATURES.filter(
+      (item) =>
+        item.readback &&
+        (!modeOnly || item.group === 'cpu' || item.id === 'system.performance-mode'),
+    )
+    // 多行可取同一个无参 getter 的不同字段。只共享这一轮快照，移除后的复核仍独立读取。
+    const reads = new Map<string, Promise<ObservedRead>>()
+    const entries = await Promise.all(
+      items.map(async (item) => {
+        const method = item.readback!.method
+        const read = reads.get(method) ?? readOne(item)
+        reads.set(method, read)
+        return [item.id, await read] as const
+      }),
+    )
+    Object.assign(observed.value, Object.fromEntries(entries))
+  }
+
+  async function refresh(modeOnly = false): Promise<void> {
+    if (inflight) {
+      // 首次回读尚未结束就切档时，再补一轮受影响项，防止旧快照覆盖切档结果。
+      if (modeOnly) modeChanged = true
+      return inflight
+    }
     loading.value = true
     inflight = (async () => {
       try {
         if (!configStore.config) await configStore.fetchConfig()
-        // 多行可取同一个无参 getter 的不同字段。只共享这一轮快照，移除后的复核仍独立读取。
-        const reads = new Map<string, Promise<ObservedRead>>()
-        const entries = await Promise.all(
-          APPLIED_FEATURES.filter((item) => item.readback !== null).map(async (item) => {
-            const method = item.readback!.method
-            const read = reads.get(method) ?? readOne(item)
-            reads.set(method, read)
-            return [item.id, await read] as const
-          }),
-        )
-        observed.value = Object.fromEntries(entries)
+        await readSnapshot(modeOnly)
+        while (modeChanged) {
+          modeChanged = false
+          await readSnapshot(true)
+        }
       } finally {
         loading.value = false
         inflight = null
@@ -268,7 +287,7 @@ export function useAppliedFeatures() {
     // 界面只能显示「仅命令确认」，绝不写「已移除」。
     if (item.removalConfirm === 'readback' && item.readback) {
       steps.push({
-        label: `复核：独立重读 ${item.readback.method}()`,
+        label: `重新读取${item.name}`,
         transport,
         requestedValue: null,
         run: async () => ({ accepted: true }),
@@ -309,17 +328,17 @@ export function useAppliedFeatures() {
     const failed = event.steps.some((s) => s.status === 'failed')
     const commandOnly = item.removalConfirm === 'command-only'
     const message = failed
-      ? `未确认移除成功：${composite.state.value.message ?? '回读未确认'}`
+      ? `还原未确认。${composite.state.value.message ?? '未能读取实际状态'}`
       : commandOnly
-        ? '命令已接受 · 仅命令确认，未确认已恢复（该项没有能证明「已还原」的回读判据）'
-        : '已移除并回读确认'
+        ? '命令已接受，还原未确认'
+        : '已确认还原'
     removalLog.value = [
       { id: item.id, name: item.name, message, ok: !failed && !commandOnly },
       ...removalLog.value,
     ].slice(0, 10)
     activity.record({
       source: 'user',
-      intent: `移除已应用功能：${item.name}`,
+      intent: `还原${item.name}`,
       requestedValue: item.id,
       outcome: failed ? 'failed' : commandOnly ? 'accepted' : 'applied',
       reversible: item.reversibility,

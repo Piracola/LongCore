@@ -14,10 +14,10 @@ async function openWebsite() {
     if (res.Success) {
       Message.success('已打开 PawnIO 官网')
     } else {
-      Message.error(res.Message || '打开失败')
+      Message.error(res.Message || '未能打开 PawnIO 官网')
     }
   } catch (e) {
-    Message.error('打开失败')
+    Message.error('未能打开 PawnIO 官网')
     console.error(e)
   } finally {
     loading.value = false
@@ -28,10 +28,10 @@ async function openWebsite() {
 <template>
   <setting-card-component
     title="PawnIO 驱动"
-    description="Ryzen SMU 功能需要 PawnIO 内核驱动。本软件不再附带驱动，请从官网下载安装 PawnIO 后重启应用；安装完成后本软件会自动连接系统 PawnIO 服务。"
+    description="Ryzen SMU 需要此驱动。安装后请重启 LongCore。"
   >
     <template #extra>
-      <a-button type="primary" :loading="loading" @click="openWebsite"> 前往官网下载 </a-button>
+      <a-button type="primary" :loading="loading" @click="openWebsite"> 打开 PawnIO 官网 </a-button>
     </template>
   </setting-card-component>
 </template>

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, type Ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
+import { Gauge, SlidersHorizontal, Microchip } from '@lucide/vue'
+import HardwareHeader from '@/components/common/HardwareHeader.vue'
+import gpuImage from '@/assets/gpu-module.webp'
+import { FAN_MAX_RPM } from '@/constants'
 import { NvidiaGpu } from '@/utils/bridge'
 import { writeGate } from '@/domain/writeGate'
 import { buildSparkline } from '@/utils/chart'
@@ -95,7 +99,22 @@ const memUtilChart = computed(() => generateSvgPath(memUtilHistory.value, 100))
 const coreClockChart = computed(() => generateSvgPath(coreClockHistory.value, 30)) // Corresponds to 3000 MHz
 const memClockChart = computed(() => generateSvgPath(memClockHistory.value, 100)) // Corresponds to 10000 MHz
 const tempChart = computed(() => generateSvgPath(tempHistory.value, 100))
-const fanChart = computed(() => generateSvgPath(fanSpeedHistory.value, 40)) // Corresponds to 4000 RPM
+const fanChart = computed(() => generateSvgPath(fanSpeedHistory.value, FAN_MAX_RPM / 100))
+const charts = computed(() => [
+  { label: '核心频率', value: gpuCoreClock.value, unit: 'MHz', chart: coreClockChart.value },
+  { label: '显存频率', value: gpuMemoryClock.value, unit: 'MHz', chart: memClockChart.value },
+  { label: 'GPU 负载', value: gpuUtilization.value, unit: '%', chart: utilChart.value },
+  { label: '显存负载', value: gpuMemoryUtilization.value, unit: '%', chart: memUtilChart.value },
+  { label: 'GPU 温度', value: gpuTemp.value, unit: '°C', chart: tempChart.value },
+  {
+    label: 'GPU 风扇',
+    value: gpuFanSpeed.value,
+    unit: 'RPM',
+    chart: fanChart.value,
+    stale: systemInfoStore.fanSpeed.state === 'stale',
+  },
+])
+const gpuStale = computed(() => systemInfoStore.gpuDynamic.state === 'stale')
 
 // --- Settings and Presets Logic ---
 const GPUData = computed(() => configStore.config?.Gpu)
@@ -194,17 +213,15 @@ const applyPhase = computed(() => {
   return gpuPendingCount.value > 0 ? ('pending' as const) : ('idle' as const)
 })
 const applyStatus = computed(() => {
-  if (applyPhase.value === 'pending') return `待应用 ${gpuPendingCount.value} 项 · 配置已存盘`
-  if (applyPhase.value === 'running') return '正在下发频率设置…'
-  if (applyPhase.value === 'partial') return '部分应用 · 请检查逐项结果'
+  if (applyPhase.value === 'pending') return `${gpuPendingCount.value} 项待应用`
+  if (applyPhase.value === 'running') return '正在应用 GPU 设置…'
+  if (applyPhase.value === 'partial') return '部分设置未应用，已应用的设置会保留'
   if (applyPhase.value === 'failed') return composite.state.value.message || '应用失败'
-  if (applyPhase.value === 'success') return '命令已接受 · 当前频率以实时监控为准'
+  if (applyPhase.value === 'success') return '命令已接受，实际频率见实时读数'
   // 从未成功应用过：不能声称"已存盘"（照 CPU 页的 neverApplied 语义）。
   // appliedSnapshot 为 null 有两种成因：尚未落基准（后台探测未完成），或用户在探测期间
   // 动过滑条而我们刻意没落基准（见 IIFE 里的 userTouched 守卫）—— 两种都得说"未应用"。
-  return appliedSnapshot.value === null
-    ? '尚未应用 · 改值后点「应用」才会写入硬件'
-    : '配置已存盘 · 尚未下发新值'
+  return '设置自动保存，应用后锁定频率'
 })
 
 // 顶部 async setup 是「切到 GPU 偶发卡顿」的根因：顶层 await 会让本页变成异步组件，
@@ -278,11 +295,11 @@ async function handleApplyNormal() {
   })
   const { ok, failed } = composite.summary.value
   if (event.partialApplied) {
-    Message.warning(`部分应用：${ok} 项已生效，其余未执行。已生效项不会自动撤销。`)
+    Message.warning(`已接受 ${ok} 项命令，其余操作未完成。`)
   } else if (failed) {
     Message.error(composite.state.value.message || '应用失败')
   } else {
-    Message.success('常规设置已应用并保存')
+    Message.success('锁频命令已接受，设置已保存')
     appliedSnapshot.value = JSON.stringify([gpuClock, memClock])
   }
   activity.record({
@@ -315,12 +332,12 @@ async function handleResetNormal() {
     }
     const saveRes = await configStore.saveConfig()
     if (saveRes?.Success) {
-      Message.info('常规设置已恢复默认')
+      Message.info('已发送解除锁频命令，设置已保存')
     } else {
       Message.error(saveRes?.Message || '重置值保存失败')
     }
   } catch {
-    Message.error('重置失败，请检查显卡驱动及桥接服务')
+    Message.error('未能解除锁频，请检查显卡驱动')
   } finally {
     loading.value = false
   }
@@ -328,311 +345,150 @@ async function handleResetNormal() {
 </script>
 
 <template>
-  <!-- 首屏尚未读完 GPU 静态信息：显示等待，不得闪「GPU 不可用」的错误卡 -->
-  <PageShell v-if="gpuPending" title="GPU 设置" subtitle="正在读取显卡信息…">
-    <div class="panel-card p-6 max-w-md text-center space-y-3">
-      <a-spin dot />
-      <p class="text-[13px] text-muted leading-relaxed">正在检测独立 GPU 与 NVAPI 通道…</p>
-    </div>
-  </PageShell>
-
-  <PageShell
-    v-else-if="gpuMissing && !gpuName"
-    title="GPU 设置"
-    subtitle="管理独立 GPU 的频率与实时状态。"
-  >
-    <div class="panel-card p-6 max-w-md text-center space-y-2">
-      <h1 class="text-lg font-semibold">GPU 不可用</h1>
-      <p class="text-[13px] text-muted leading-relaxed">
-        未检测到独立 GPU，或 NVAPI
-        通道失败。锁频与遥测仅在独显通路可用；独显/混合输出在系统页，切换后需重启。
+  <PageShell title="GPU 设置" hide-title>
+    <HardwareHeader
+      :image="gpuImage"
+      :title="gpuName || 'GPU 设置'"
+      :detail="
+        gpuPending
+          ? '正在读取显卡信息…'
+          : gpuMissing
+            ? '独立显卡不可用'
+            : systemInfoStore.gpuStatic.state === 'stale'
+              ? '显卡信息已过期'
+              : '独立显卡'
+      "
+      :metrics="[
+        { label: '核心频率', value: gpuCoreClock, unit: 'MHz', stale: gpuStale },
+        { label: '显存频率', value: gpuMemoryClock, unit: 'MHz', stale: gpuStale },
+        { label: 'GPU 负载', value: gpuUtilization, unit: '%', stale: gpuStale },
+        { label: 'GPU 温度', value: gpuTemp, unit: '°C', stale: gpuStale },
+      ]"
+    />
+    <div v-if="gpuMissing && !gpuName" class="panel-card control-panel">
+      <h2 class="section-label">无法读取独立显卡</h2>
+      <p class="control-note">
+        请检查显卡驱动和系统设置中的独显直连选项。更改输出模式后需要重启电脑。
       </p>
     </div>
-  </PageShell>
-  <PageShell
-    v-else-if="GPUData && gpuName"
-    title="GPU 设置"
-    subtitle="编辑锁频目标并观察实时状态；输出模式切换位于系统设置，重启后生效。"
-  >
-    <div class="w-full flex flex-col lg:flex-row gap-6">
-      <!-- ==================== 左中：显卡主要设置区==================== -->
-      <div class="flex-1 space-y-6">
-        <!-- 1. 选择 GPU 与卡片详。-->
-        <div class="panel-card p-5 flex flex-col md:flex-row justify-between gap-6">
-          <div class="space-y-3 md:w-1/2">
-            <span class="text-[11px] text-gray-500 font-semibold block uppercase">当前 GPU</span>
-            <span class="flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-[#76B900] font-bold"></span>
-              {{ gpuName }}
-            </span>
+    <div v-else-if="GPUData && gpuName && !gpuPending" class="control-grid">
+      <section class="panel-card control-panel">
+        <h2 class="section-label"><SlidersHorizontal />锁定频率</h2>
+        <div class="control-fields">
+          <div class="space-y-2">
+            <div class="field-label">
+              <span>核心频率</span><span>{{ GPUData.GpuClock }} MHz</span>
+            </div>
+            <a-slider
+              v-model="GPUData.GpuClock"
+              aria-label="核心频率"
+              :disabled="loading"
+              :min="coreClockRange.Min"
+              :max="coreClockRange.Max"
+              class="w-full"
+              @change="userTouched = true"
+            />
           </div>
-
-          <div
-            class="grid grid-cols-2 gap-x-6 gap-y-3 text-[11px] text-gray-400 md:w-1/2 md:border-l md:border-ink/[0.05] md:pl-6 pt-1"
-          >
-            <div>
-              <span class="text-gray-600 block mb-0.5">驱动版本</span>
-              <span class="text-ink font-medium font-mono">{{ gpuDriverVersion }}</span>
+          <div class="space-y-2">
+            <div class="field-label">
+              <span>显存频率</span><span>{{ GPUData.MemoryClock }} MHz</span>
             </div>
-            <div>
-              <span class="text-gray-600 block mb-0.5">显存容量</span>
-              <span class="text-ink font-medium font-mono">{{ gpuMemoryTotal }}</span>
-            </div>
-            <div>
-              <span class="text-gray-600 block mb-0.5">驱动日期</span>
-              <span class="text-ink font-medium font-mono">{{ gpuDriverDate }}</span>
-            </div>
-            <div>
-              <span class="text-gray-600 block mb-0.5">总线宽度</span>
-              <span class="text-ink font-medium font-mono">{{ gpuBusWidth }}</span>
-            </div>
+            <a-slider
+              v-model="GPUData.MemoryClock"
+              aria-label="显存频率"
+              :disabled="loading"
+              :min="memClockRange.Min"
+              :max="memClockRange.Max"
+              class="w-full"
+              @change="userTouched = true"
+            />
           </div>
         </div>
-        <!-- 常规设置面板（高级超频面板已整段删除，这里不再有标签切换） -->
-        <div class="panel-card p-5 space-y-5">
-          <div class="space-y-5">
-            <div class="space-y-2">
-              <div class="flex justify-between items-center text-xs">
-                <span class="text-gray-300 flex items-center gap-1"
-                  >GPU 频率
-                  <span class="text-gray-500 cursor-pointer text-[10px]">。</span>
-                </span>
-                <span class="text-purple-400 font-medium font-mono"
-                  >{{ GPUData.GpuClock }} MHz</span
-                >
-              </div>
-              <a-slider
-                v-model="GPUData.GpuClock"
-                :min="coreClockRange.Min"
-                :max="coreClockRange.Max"
-                class="w-full"
-                @change="userTouched = true"
-              />
-            </div>
-
-            <div class="space-y-2">
-              <div class="flex justify-between items-center text-xs">
-                <span class="text-gray-300 flex items-center gap-1"
-                  >显存频率 <span class="text-gray-500 cursor-pointer text-[10px]">。</span></span
-                >
-                <span class="text-purple-400 font-medium font-mono"
-                  >{{ GPUData.MemoryClock }} MHz</span
-                >
-              </div>
-              <a-slider
-                v-model="GPUData.MemoryClock"
-                :min="memClockRange.Min"
-                :max="memClockRange.Max"
-                class="w-full"
-                @change="userTouched = true"
-              />
-            </div>
-
-            <!-- 功耗限制：笔记。TGP 由固。EC 管理，驱动接口不可用，暂不提。
-                 故此处不提供功耗滑条；但「重置」仍要把 PowerLimit 拉回驱动上限，
-                 powerLimitRange 依旧要随 fetchGpuRanges 一起探测并钳制。-->
+        <ApplyBar
+          :phase="applyPhase"
+          :status-text="applyStatus"
+          :busy="loading"
+          apply-label="应用 GPU 设置"
+          reset-label="解除锁频"
+          @reset="handleResetNormal"
+          @apply="handleApplyNormal"
+        />
+        <CompositeSteps
+          :steps="composite.state.value.steps"
+          :partial="composite.state.value.partialApplied"
+          :message="composite.state.value.message"
+        />
+      </section>
+      <section class="panel-card control-panel">
+        <h2 class="section-label"><Microchip />显卡信息</h2>
+        <dl class="data-rows">
+          <div>
+            <dt>驱动版本</dt>
+            <dd>{{ gpuDriverVersion ?? '—' }}</dd>
           </div>
-
-          <div class="flex justify-start items-center pt-2 border-t border-ink/[0.04]">
-            <button
-              class="flex items-center gap-2 text-xs text-gray-400 hover:text-ink border border-ink/10 hover:border-ink/20 bg-ink/[0.02] hover:bg-ink/[0.05] px-4 py-2 rounded-lg transition-colors pressable"
-              @click="handleResetNormal"
-            >
-              重置
-            </button>
+          <div>
+            <dt>驱动日期</dt>
+            <dd>{{ gpuDriverDate ?? '—' }}</dd>
           </div>
-          <ApplyBar
-            :phase="applyPhase"
-            :status-text="applyStatus"
-            :busy="loading"
-            apply-label="应用 GPU 设置"
-            @apply="handleApplyNormal"
-          />
-          <CompositeSteps
-            :steps="composite.state.value.steps"
-            :partial="composite.state.value.partialApplied"
-            :message="composite.state.value.message"
-          />
-        </div>
-      </div>
-
-      <!-- ==================== 右侧：显卡信息与实时监控区==================== -->
-      <div class="w-full lg:w-[360px] shrink-0 space-y-6">
-        <!-- 2. 实时监控面板 -->
-        <div class="panel-card p-5 space-y-4">
-          <div class="flex justify-between items-center">
-            <h2 class="text-[13px] font-semibold text-gray-300">实时监控</h2>
+          <div>
+            <dt>显存容量</dt>
+            <dd>{{ gpuMemoryTotal ?? '—' }}</dd>
           </div>
-          <div class="grid grid-cols-2 gap-3">
-            <!-- GPU 使用。-->
-            <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
-              <div>
-                <span class="text-[11px] text-muted block">GPU 使用率</span>
-                <span class="text-base font-bold text-ink font-mono"
-                  >{{ gpuUtilization != null ? gpuUtilization : '—' }}
-                  <span class="text-[10px] text-gray-500 font-bold">%</span></span
-                >
-              </div>
-              <svg
-                class="w-full h-8 opacity-70 mt-1"
-                viewBox="0 0 160 40"
-                preserveAspectRatio="none"
-              >
-                <defs>
-                  <linearGradient id="g-purple" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#8A2BE2" stop-opacity="0.3" />
-                    <stop offset="100%" stop-color="#8A2BE2" stop-opacity="0" />
-                  </linearGradient>
-                </defs>
-                <path :d="utilChart.line" fill="none" stroke="#8A2BE2" stroke-width="1.5" />
-                <path :d="utilChart.area" fill="url(#g-purple)" />
-              </svg>
-            </div>
-
-            <!-- 显存使用。-->
-            <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
-              <div>
-                <span class="text-[11px] text-muted block">显存使用率</span>
-                <span class="text-base font-bold text-ink font-mono"
-                  >{{ gpuMemoryUtilization != null ? gpuMemoryUtilization : '—' }}
-                  <span class="text-[10px] text-gray-500 font-bold">%</span></span
-                >
-              </div>
-              <svg
-                class="w-full h-8 opacity-70 mt-1"
-                viewBox="0 0 160 40"
-                preserveAspectRatio="none"
-              >
-                <defs>
-                  <linearGradient id="g-blue" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.3" />
-                    <stop offset="100%" stop-color="#3B82F6" stop-opacity="0" />
-                  </linearGradient>
-                </defs>
-                <path :d="memUtilChart.line" fill="none" stroke="#3B82F6" stroke-width="1.5" />
-                <path :d="memUtilChart.area" fill="url(#g-blue)" />
-              </svg>
-            </div>
-
-            <!-- 核心频率 -->
-            <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
-              <div>
-                <span class="text-[10px] text-gray-500 block">核心频率</span>
-                <span class="text-base font-bold text-ink font-mono"
-                  >{{ gpuCoreClock != null ? gpuCoreClock : '—' }}
-                  <span class="text-[9px] text-gray-500 font-bold">MHz</span></span
-                >
-              </div>
-              <svg
-                class="w-full h-8 opacity-70 mt-1"
-                viewBox="0 0 160 40"
-                preserveAspectRatio="none"
-              >
-                <path :d="coreClockChart.line" fill="none" stroke="#8A2BE2" stroke-width="1.5" />
-                <path :d="coreClockChart.area" fill="url(#g-purple)" />
-              </svg>
-            </div>
-
-            <!-- 显存频率 -->
-            <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
-              <div>
-                <span class="text-[10px] text-gray-500 block">显存频率</span>
-                <span class="text-base font-bold text-ink font-mono"
-                  >{{ gpuMemoryClock != null ? gpuMemoryClock : '—' }}
-                  <span class="text-[9px] text-gray-500 font-bold">MHz</span></span
-                >
-              </div>
-              <svg
-                class="w-full h-8 opacity-70 mt-1"
-                viewBox="0 0 160 40"
-                preserveAspectRatio="none"
-              >
-                <path :d="memClockChart.line" fill="none" stroke="#3B82F6" stroke-width="1.5" />
-                <path :d="memClockChart.area" fill="url(#g-blue)" />
-              </svg>
-            </div>
-
-            <!-- GPU 温度 -->
-            <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
-              <div>
-                <span class="text-[10px] text-gray-500 block">GPU 温度</span>
-                <span class="text-base font-bold text-ink font-mono"
-                  >{{ gpuTemp != null ? gpuTemp : '—' }}
-                  <span class="text-[10px] text-gray-500 font-bold">°C</span></span
-                >
-              </div>
-              <svg
-                class="w-full h-8 opacity-70 mt-1"
-                viewBox="0 0 160 40"
-                preserveAspectRatio="none"
-              >
-                <defs>
-                  <linearGradient id="g-green" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#10B981" stop-opacity="0.3" />
-                    <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
-                  </linearGradient>
-                </defs>
-                <path :d="tempChart.line" fill="none" stroke="#10B981" stroke-width="1.5" />
-                <path :d="tempChart.area" fill="url(#g-green)" />
-              </svg>
-            </div>
-
-            <!-- 风扇转。-->
-            <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
-              <div>
-                <span class="text-[10px] text-gray-500 block">风扇转速</span>
-                <span class="text-base font-bold text-ink font-mono"
-                  >{{ gpuFanSpeed != null ? gpuFanSpeed : '—' }}
-                  <span class="text-[9px] text-gray-500 font-bold">RPM</span></span
-                >
-              </div>
-              <svg
-                class="w-full h-8 opacity-70 mt-1"
-                viewBox="0 0 160 40"
-                preserveAspectRatio="none"
-              >
-                <path :d="fanChart.line" fill="none" stroke="#3B82F6" stroke-width="1.5" />
-                <path :d="fanChart.area" fill="url(#g-blue)" />
-              </svg>
-            </div>
+          <div>
+            <dt>总线宽度</dt>
+            <dd>{{ gpuBusWidth ?? '—' }}</dd>
           </div>
-        </div>
-      </div>
+        </dl>
+      </section>
     </div>
+    <div v-else class="flex items-center justify-center p-5"><a-spin dot /></div>
+    <section v-if="gpuName" class="panel-card control-panel">
+      <h2 class="section-label">
+        <Gauge />实时读数<span v-if="gpuStale" class="control-note">显卡读数过期</span>
+      </h2>
+      <div class="gpu-trends">
+        <div v-for="item in charts" :key="item.label">
+          <span>{{ item.label }}{{ item.stale ? ' · 读数过期' : '' }}</span>
+          <strong
+            >{{ item.value ?? '—' }} <small>{{ item.unit }}</small></strong
+          >
+          <svg viewBox="0 0 160 40" preserveAspectRatio="none" aria-hidden="true">
+            <path :d="item.chart.area" fill="currentColor" opacity=".09" />
+            <path :d="item.chart.line" fill="none" stroke="currentColor" stroke-width="2" />
+          </svg>
+        </div>
+      </div>
+    </section>
   </PageShell>
-  <div v-else class="flex items-center justify-center h-full">
-    <a-spin dot />
-  </div>
 </template>
-
-<style lang="scss" scoped>
-:deep(.arco-select-view-value) {
-  color: var(--color-text-main);
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-:deep(.select-dark .arco-select-view-single) {
-  background-color: var(--color-panel-elevated) !important;
-  border: 1px solid var(--color-line-soft) !important;
-  color: var(--color-text-main) !important;
-  border-radius: 8px !important;
-  height: 32px !important;
-}
-
-:deep(.arco-switch-checked) {
-  background-color: var(--accent) !important;
-}
-
-/* 应用按钮: 只过渡底色。原。shadow-[0_0_15px_紫] 辉光, 。。AI 。定案移除 */
-.tok-apply {
-  transition: background-color var(--dur-fast) var(--ease-out);
+<style scoped lang="scss">
+.gpu-trends {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 16px;
+  > div {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+  }
+  span {
+    color: var(--muted);
+    font-size: 14px;
+  }
+  strong {
+    font-size: 22px;
+    font-variant-numeric: tabular-nums;
+  }
+  small {
+    font-size: 14px;
+  }
+  svg {
+    width: 100%;
+    height: 44px;
+    color: var(--temp-hot);
+  }
+  @media (max-width: 960px) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 </style>

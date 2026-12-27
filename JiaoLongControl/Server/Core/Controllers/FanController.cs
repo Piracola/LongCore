@@ -13,6 +13,10 @@ public class FanController : Blding64
     public CommandResult GetFanSpeed()
     {
         Tuple<int, int> CPUGPUFanSpeed = MethodServices.GetValue<Tuple<int, int>>(MethodName.CPUGPUFanSpeed);
+        // WMI 读取失败时返回 (-1, -1)。真正的停转读数 0 仍然有效。
+        if (CPUGPUFanSpeed.Item1 < 0 || CPUGPUFanSpeed.Item2 < 0)
+            return new CommandResult(false, "未读到风扇转速");
+
         var fanSpeedInfo = new FanSpeedInfo
         {
             CPUFanSpeed = CPUGPUFanSpeed.Item2,

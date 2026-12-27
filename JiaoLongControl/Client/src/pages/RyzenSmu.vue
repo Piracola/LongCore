@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import CpuDie from '@/components/common/CpuDie.vue'
+import HardwareHeader from '@/components/common/HardwareHeader.vue'
+import smuImage from '@/assets/smu-module.webp'
+import { TriangleAlert, ChartNoAxesCombined, Thermometer, Gauge } from '@lucide/vue'
 
 import { reactive, ref, watch, computed, onMounted, onUnmounted } from 'vue'
 import { Message } from '@arco-design/web-vue'
@@ -37,9 +39,9 @@ interface ConfigGroup {
   items: ConfigGroupItem[]
 }
 
-const CONFIG_GROUPS: ConfigGroup[] = [
+const limitGroups: ConfigGroup[] = [
   {
-    title: '功耗限制 Power Limits',
+    title: '功耗限制',
     items: [
       { label: 'STAPM 长期功耗上限', key: 'StapmLimit', min: 0, max: 200, unit: 'W' },
       { label: 'STAPM 时间窗口', key: 'StapmTime', min: 0, max: 3600, unit: 's' },
@@ -50,7 +52,7 @@ const CONFIG_GROUPS: ConfigGroup[] = [
     ],
   },
   {
-    title: '电流限制 Current Limits',
+    title: '电流限制',
     items: [
       {
         label: 'VRM 持续电流限制 (MP1)',
@@ -86,28 +88,25 @@ const CONFIG_GROUPS: ConfigGroup[] = [
       },
     ],
   },
-  {
-    title: '时钟与超频 Clocks & OC',
-    items: [
-      { label: 'PBO 倍率上限选择', key: 'PboScalar', min: 1, max: 10, unit: 'x' },
-      { label: '超频核心频率偏移', key: 'OcClk', min: -200, max: 200, step: 25, unit: 'MHz' },
-      { label: '超频核心电压设定', key: 'OcVolt', min: 0, max: 1550, step: 5, unit: 'mV' },
-    ],
-  },
 ]
-
-const limitGroups = CONFIG_GROUPS.filter((g) => !g.title.includes('Clocks'))
-const clockGroup = CONFIG_GROUPS.find((g) => g.title.includes('Clocks'))!
+const clockGroup: ConfigGroup = {
+  title: '时钟与超频',
+  items: [
+    { label: 'PBO 倍率上限选择', key: 'PboScalar', min: 1, max: 10, unit: 'x' },
+    { label: '超频核心频率偏移', key: 'OcClk', min: -200, max: 200, step: 25, unit: 'MHz' },
+    { label: '超频核心电压设定', key: 'OcVolt', min: 0, max: 1550, step: 5, unit: 'mV' },
+  ],
+}
 /**
  * 高频单元，置顶且各自独立提交（2026-09-24 机主裁定）。
- * 在此之前全核 CO 被并进「时钟与超频」组，唯一的提交按钮叫「应用时钟组」，
+ * 在此之前全核 CO 被并进「时钟与超频」组，唯一的提交按钮叫「应用时钟设置」，
  * 控件本体又是只读卡样式 —— 值有没有下发无从判断（v4 第一性原则 1）。
  */
 const curveGroup: ConfigGroup = {
-  title: '曲线偏移 Curve Offset',
+  title: '曲线偏移',
   items: [
     {
-      label: '全核曲线偏移（Curve Optimizer All）',
+      label: '全核曲线偏移（CO）',
       key: 'CurveOptimizerAll',
       min: -30,
       max: 0,
@@ -118,10 +117,10 @@ const curveGroup: ConfigGroup = {
 
 /** 温度墙：同样置顶、独立提交。99 是应用推荐值，不是从固件读回的默认值。 */
 const thermalGroup: ConfigGroup = {
-  title: '温度墙 Thermal Wall',
+  title: '温度上限',
   items: [
-    { label: '温度墙限制 (MP1)', key: 'TempLimitMp1', min: 40, max: 100, unit: '℃' },
-    { label: '温度墙限制 (RSMU)', key: 'TempLimitRsmu', min: 40, max: 100, unit: '℃' },
+    { label: '温度上限（MP1）', key: 'TempLimitMp1', min: 40, max: 100, unit: '°C' },
+    { label: '温度上限（RSMU）', key: 'TempLimitRsmu', min: 40, max: 100, unit: '°C' },
   ],
 }
 
@@ -271,7 +270,7 @@ async function applyGroup(group: ConfigGroup) {
       .join('、')
     Message.warning(`已应用 ${ok} 项，跳过 ${skipped} 项（${skippedLabels}）。跳过的值不会下发。`)
   } else {
-    Message.success(`本组已提交（${ok} 项）。仅命令确认，不可回读。`)
+    Message.success(`本组已提交（${ok} 项）。生效未确认。`)
   }
   activity.record({
     source: 'user',
@@ -343,7 +342,7 @@ async function applyPerCore() {
     Message.error(composite.state.value.message || '逐核设置应用失败')
   } else {
     Message.success(
-      `逐核设置已提交（${ok} 项${skipped ? `，跳过 ${skipped} 项` : ''}）。仅命令确认，不可回读。`,
+      `逐核设置已提交（${ok} 项${skipped ? `，跳过 ${skipped} 项` : ''}）。生效未确认。`,
     )
     dirtyPerCoreCurve.clear()
     dirtyPerCoreOcClk.clear()
@@ -487,11 +486,11 @@ function groupApplyPhase(group: ConfigGroup): SmuApplyPhase {
 
 function groupApplyStatus(group: ConfigGroup): string {
   const phase = groupApplyPhase(group)
-  if (phase === 'running') return '正在逐项下发…'
-  if (phase === 'partial') return '部分应用 · 已接受项不会自动撤销'
+  if (phase === 'running') return '正在应用设置…'
+  if (phase === 'partial') return '部分设置未应用，已应用的设置会保留'
   if (phase === 'failed') return composite.state.value.message || '本组应用失败'
-  if (phase === 'success') return '仅命令确认 · 无可靠回读'
-  return '目标值暂存于配置 · 应用后仅确认命令是否被接受'
+  if (phase === 'success') return '命令已接受，生效未确认'
+  return '目标值待应用'
 }
 
 const applySetting = async (methodName: keyof typeof RyzenSmu, ...args: number[]) => {
@@ -634,26 +633,57 @@ function tempClass(celsius: number) {
 </script>
 
 <template>
-  <PageShell
-    v-if="smuData"
-    title="Ryzen SMU"
-    subtitle="高级高风险设置：目标值写入 SMU 固件；当前限制无法可靠回读，只能确认命令是否被接受。"
-  >
-    <div class="w-full flex flex-col gap-6">
-      <div class="smu-split">
-        <div class="smu-main space-y-5 min-w-0">
+  <PageShell v-if="smuData" title="Ryzen SMU" hide-title>
+    <HardwareHeader
+      :image="smuImage"
+      title="Ryzen SMU"
+      :detail="[cpuName, cpuCoreInfo].filter(Boolean).join(' · ') || '正在读取处理器信息…'"
+      :metrics="[
+        {
+          label: '核心频率',
+          value: telemetry?.FreqMhz,
+          unit: 'MHz',
+          stale: telemetryState === 'stale',
+        },
+        {
+          label: 'CPU 负载',
+          value: telemetry?.Usage,
+          unit: '%',
+          stale: telemetryState === 'stale',
+        },
+        {
+          label: '封装功耗',
+          value: telemetry?.Ppt.toFixed(1),
+          unit: 'W',
+          stale: telemetryState === 'stale',
+        },
+        {
+          label: '核心温度',
+          value: telemetry?.Temp.toFixed(1),
+          unit: '°C',
+          stale: telemetryState === 'stale',
+        },
+      ]"
+    />
+    <div class="control-stack">
+      <div class="control-grid">
+        <div class="control-stack">
           <!-- 高频单元：各自独立提交，置顶（机主裁定 2026-09-24） -->
           <div
             v-for="group in [curveGroup, thermalGroup]"
             :key="group.title"
-            class="panel-card p-5"
+            class="panel-card control-panel"
           >
             <div>
-              <h3 class="section-label">{{ group.title }}</h3>
+              <h2 class="section-label">
+                <ChartNoAxesCombined v-if="group === curveGroup" /><Thermometer v-else />{{
+                  group.title
+                }}
+              </h2>
 
               <div class="space-y-4">
                 <div v-for="item in group.items" :key="item.key" class="space-y-1.5">
-                  <div class="flex justify-between items-center gap-3 text-xs">
+                  <div class="flex justify-between items-center gap-3 text-[15px]">
                     <span class="text-muted min-w-0">{{ item.label }}</span>
                     <div class="flex items-center gap-2 shrink-0">
                       <span v-if="isUnread(item.key, smuData[item.key])" class="unread-tag"
@@ -682,18 +712,19 @@ function tempClass(celsius: number) {
               </div>
             </div>
 
-            <div class="mt-5 pt-4 border-t border-hair space-y-3">
+            <div class="mt-3 space-y-3">
               <p v-if="group === thermalGroup" class="unread-hint">
-                99 ℃ 是应用推荐值，不是从固件读回的默认值；风扇 98 ℃/10s 保守护栏会先于它动作。
+                LongCore 建议将温度上限设为
+                {{ THERMAL_RECOMMENDED }} °C。过温保护的触发条件可在系统设置中查看。
               </p>
               <ApplyBar
                 :phase="groupApplyPhase(group)"
                 :status-text="groupApplyStatus(group)"
                 :busy="applyingGroup === group.title"
                 :disabled="!!applyingGroup && applyingGroup !== group.title"
-                :apply-label="group === curveGroup ? '应用曲线偏移' : '应用温度墙'"
+                :apply-label="group === curveGroup ? '应用曲线偏移' : '应用温度上限'"
                 :reset-label="
-                  group === curveGroup ? '重置为 0' : `填入推荐值 ${THERMAL_RECOMMENDED} ℃`
+                  group === curveGroup ? '重置为 0' : `使用推荐值 ${THERMAL_RECOMMENDED} °C`
                 "
                 :reset-disabled="false"
                 @apply="applyGroup(group)"
@@ -708,11 +739,7 @@ function tempClass(celsius: number) {
             </div>
           </div>
 
-          <CollapsibleSection
-            title="高级 · 功耗与电流限制"
-            :summary="limitsSummary"
-            :tone="limitsTone"
-          >
+          <CollapsibleSection title="功耗与电流限制" :summary="limitsSummary" :tone="limitsTone">
             <div
               v-for="(group, gi) in limitGroups"
               :key="group.title"
@@ -722,7 +749,7 @@ function tempClass(celsius: number) {
 
               <div class="space-y-4">
                 <div v-for="item in group.items" :key="item.key" class="space-y-1.5">
-                  <div class="flex justify-between items-center gap-3 text-xs">
+                  <div class="flex justify-between items-center gap-3 text-[15px]">
                     <span class="text-muted min-w-0">{{ item.label }}</span>
                     <div class="flex items-center gap-2 shrink-0">
                       <span v-if="isUnread(item.key, smuData[item.key])" class="unread-tag"
@@ -750,12 +777,12 @@ function tempClass(celsius: number) {
                 </div>
               </div>
 
-              <div class="mt-5 pt-4 border-t border-hair space-y-3">
+              <div class="mt-3 space-y-3">
                 <p
                   v-if="group.items.some((item) => isUnread(item.key, smuData?.[item.key]))"
                   class="unread-hint"
                 >
-                  「未读取」项当前是 0，先拖动或输入目标值。0 不会下发。
+                  未读取的项目以 0 占位。设置目标值后才能应用。
                 </p>
                 <ApplyBar
                   :phase="groupApplyPhase(group)"
@@ -776,56 +803,26 @@ function tempClass(celsius: number) {
           </CollapsibleSection>
         </div>
 
-        <aside class="smu-side space-y-5">
-          <div class="panel-card p-5">
-            <h2 class="text-sm font-semibold text-ink mb-4">Ryzen 芯片架构</h2>
-            <div class="flex items-center gap-4">
-              <div
-                class="w-16 h-16 bg-inset border border-hair rounded-lg flex items-center justify-center shrink-0"
-              >
-                <CpuDie />
-              </div>
-
-              <div class="space-y-1 text-xs text-muted">
-                <div class="text-[13px] font-bold text-ink">
-                  <span v-if="cpuName">{{ cpuName }}</span>
-                  <span v-else class="text-weak">检测中…</span>
-                </div>
-                <div>AMD Ryzen 架构 / AM5 接口</div>
-                <div>
-                  <span v-if="cpuCoreInfo">{{ cpuCoreInfo }}</span>
-                  <span v-else class="text-weak">{{
-                    coreCount > 0 ? `${coreCount} 物理核心` : '检测中…'
-                  }}</span>
-                </div>
-                <div v-if="coreCount > 0">Curve Optimizer 已加载 {{ coreCount }} 核</div>
-                <div v-else class="text-weak">核心数未读取 · 逐核功能暂不可用</div>
-                <div>支持 PBO2 曲线优化</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="panel-card p-5 space-y-4">
+        <aside class="control-stack">
+          <section class="panel-card control-panel">
+            <h2 class="section-label"><TriangleAlert />调整风险</h2>
+            <p class="control-note">
+              参数不当可能导致死机或重启。固件只返回是否接受命令，无法确认实际限制。
+            </p>
+            <p v-if="!coreCount" class="control-note mt-2">未读到核心数，逐核设置不可用。</p>
+          </section>
+          <div class="panel-card control-panel space-y-4">
             <div class="flex items-center justify-between">
-              <h2 class="text-sm font-semibold text-ink">SMU 电源遥测</h2>
-              <span
-                class="text-[11px] text-weak bg-inset border border-hair px-2 py-0.5 rounded-full tnum"
-              >
-                {{
-                  telemetry
-                    ? `${telemetry.FreqMhz} MHz · ${telemetry.Usage}% 负载 · ${telemetryStateLabel}`
-                    : telemetryStateLabel
-                }}
-              </span>
+              <h2 class="section-label !mb-0"><Gauge />实时读数</h2>
+              <span class="control-note">{{ telemetryStateLabel }}</span>
             </div>
-
             <div class="grid grid-cols-2 gap-3">
               <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
                 <div>
-                  <span class="text-[11px] text-muted block">PPT 封装功耗</span>
+                  <span class="text-[13px] text-muted block">PPT 封装功耗</span>
                   <span class="text-base font-bold text-ink tnum"
                     >{{ telemetry ? telemetry.Ppt.toFixed(1) : '—' }}
-                    <span class="text-[11px] text-weak font-semibold">W</span></span
+                    <span class="text-[13px] text-weak font-semibold">W</span></span
                   >
                 </div>
                 <svg
@@ -854,10 +851,10 @@ function tempClass(celsius: number) {
 
               <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
                 <div>
-                  <span class="text-[11px] text-muted block">TDC 供电电流</span>
+                  <span class="text-[13px] text-muted block">TDC 供电电流</span>
                   <span class="text-base font-bold text-ink tnum"
                     >{{ telemetry?.Tdc != null ? telemetry.Tdc.toFixed(1) : '—' }}
-                    <span class="text-[11px] text-weak font-semibold">A</span></span
+                    <span class="text-[13px] text-weak font-semibold">A</span></span
                   >
                 </div>
                 <svg
@@ -880,10 +877,10 @@ function tempClass(celsius: number) {
 
               <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
                 <div>
-                  <span class="text-[11px] text-muted block">EDC 峰值电流</span>
+                  <span class="text-[13px] text-muted block">EDC 峰值电流</span>
                   <span class="text-base font-bold text-ink tnum"
                     >{{ telemetry?.Edc != null ? telemetry.Edc.toFixed(1) : '—' }}
-                    <span class="text-[11px] text-weak font-semibold">A</span></span
+                    <span class="text-[13px] text-weak font-semibold">A</span></span
                   >
                 </div>
                 <svg
@@ -906,12 +903,12 @@ function tempClass(celsius: number) {
 
               <div class="bg-inset border border-hair p-3 rounded-lg flex flex-col justify-between">
                 <div>
-                  <span class="text-[11px] text-muted block">核心温度</span>
+                  <span class="text-[13px] text-muted block">核心温度</span>
                   <span
                     class="text-base font-bold tnum"
                     :class="telemetry ? tempClass(telemetry.Temp) : 'text-weak'"
                     >{{ telemetry ? telemetry.Temp.toFixed(1) : '—' }}
-                    <span class="text-[11px] text-weak font-semibold">°C</span></span
+                    <span class="text-[13px] text-weak font-semibold">°C</span></span
                   >
                 </div>
                 <svg
@@ -947,7 +944,7 @@ function tempClass(celsius: number) {
           <h4 class="clocks-kicker">{{ clockGroup.title }}</h4>
           <div class="clocks-grid">
             <div v-for="item in clockGroup.items" :key="item.key" class="space-y-1.5">
-              <div class="flex justify-between items-center gap-3 text-xs">
+              <div class="flex justify-between items-center gap-3 text-[15px]">
                 <span class="text-muted min-w-0">{{ item.label }}</span>
                 <div class="flex items-center gap-2 shrink-0">
                   <a-input-number
@@ -992,7 +989,7 @@ function tempClass(celsius: number) {
             :status-text="groupApplyStatus(clockGroup)"
             :busy="applyingGroup === clockGroup.title"
             :disabled="!!applyingGroup && applyingGroup !== clockGroup.title"
-            apply-label="应用时钟组"
+            apply-label="应用时钟设置"
             @apply="applyGroup(clockGroup)"
           />
           <CompositeSteps
@@ -1007,7 +1004,7 @@ function tempClass(celsius: number) {
       <CollapsibleSection title="逐核 CO / OC" :summary="perCoreSummary" :tone="perCoreTone">
         <div class="flex flex-wrap items-center justify-end gap-3 mb-4">
           <div class="flex items-center gap-2">
-            <span class="text-[11px] font-medium text-weak uppercase">Cores</span>
+            <span class="text-[13px] font-medium text-weak uppercase">核心数</span>
             <a-input-number
               v-model="coreCount"
               :min="1"
@@ -1021,7 +1018,7 @@ function tempClass(celsius: number) {
 
         <div class="core-grid">
           <div v-for="(_, index) in perCoreCurve" :key="index" class="core-card">
-            <div class="core-id">CORE {{ String(index).padStart(2, '0') }}</div>
+            <div class="core-id">核心 {{ String(index).padStart(2, '0') }}</div>
             <div class="core-row">
               <span class="core-k">CO</span>
               <a-input-number
@@ -1050,10 +1047,7 @@ function tempClass(celsius: number) {
             </div>
           </div>
         </div>
-        <p class="unread-hint">
-          逐核值会记住（重启后表单自动填回上次成功应用的那套），但<strong>不会在开机时自动下发</strong>：
-          要生效需点「应用逐核设置」。
-        </p>
+        <p class="unread-hint">重启后保留上次成功提交的逐核设置，<strong>需要手动应用</strong>。</p>
         <ApplyBar
           :phase="groupApplyPhase(perCoreGroup)"
           :status-text="
@@ -1073,27 +1067,20 @@ function tempClass(celsius: number) {
         />
       </CollapsibleSection>
 
-      <CollapsibleSection title="名词解释与参考">
-        <div class="text-xs text-muted leading-relaxed space-y-2">
+      <CollapsibleSection title="参数说明">
+        <div class="text-sm text-muted leading-relaxed space-y-2">
+          <p><strong>STAPM</strong> 根据设备表面温度调整 CPU 功耗。</p>
           <p>
-            <strong>STAPM</strong>：根据设备表面温度自适应调整 CPU
-            功耗分配（在移动端设备和掌机上尤为明显）。
+            <strong>Curve Optimizer（CO）</strong> 调整电压与频率曲线。负值过大可能导致系统不稳定。
           </p>
-          <p>
-            <strong>Curve Optimizer (PBO2)</strong>
-            ：通过调校不同内核的电压频率曲线（降压超频），实现在更低温度下达到更高运行频率。
-          </p>
-          <p>
-            <strong>RSMU / MP1</strong>
-            ：芯片内部不同模块的系统级微处理器，两者的限制参数相互协调。
-          </p>
+          <p><strong>RSMU 和 MP1</strong> 是处理器内的两个控制模块，可分别设置限制。</p>
         </div>
         <a
           target="_blank"
           href="https://www.amd.com/zh-cn/developer/browse-by-resource-type/documentation.html"
           class="text-xs text-accent hover:opacity-80 cursor-pointer pt-1 inline-flex items-center font-medium transition-opacity"
         >
-          参考 AMD PBO 手册
+          查看 AMD 技术文档
         </a>
       </CollapsibleSection>
     </div>
@@ -1106,7 +1093,7 @@ function tempClass(celsius: number) {
 <style scoped>
 .unread-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 14px;
   color: var(--temp-hot);
   line-height: 1.45;
 }
@@ -1117,7 +1104,7 @@ function tempClass(celsius: number) {
 
 .clocks-kicker {
   margin: 0 0 12px;
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1126,7 +1113,7 @@ function tempClass(celsius: number) {
 
 .clocks-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
   gap: 16px;
 }
 
@@ -1146,21 +1133,8 @@ function tempClass(celsius: number) {
   }
 }
 
-.smu-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 20px;
-  align-items: start;
-}
-
-@media (max-width: 1100px) {
-  .smu-split {
-    grid-template-columns: 1fr;
-  }
-}
-
 .unread-tag {
-  font-size: 10px;
+  font-size: 13px;
   letter-spacing: 0.04em;
   color: var(--temp-hot);
   background: var(--temp-hot-bg, rgba(245, 158, 11, 0.12));
@@ -1195,7 +1169,7 @@ function tempClass(celsius: number) {
 }
 
 .core-id {
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--weak);
@@ -1208,7 +1182,7 @@ function tempClass(celsius: number) {
 }
 
 .core-k {
-  font-size: 11px;
+  font-size: 14px;
   color: var(--muted);
   width: 22px;
   flex-shrink: 0;
@@ -1220,16 +1194,8 @@ function tempClass(celsius: number) {
 }
 
 .core-unit {
-  font-size: 10px;
+  font-size: 13px;
   color: var(--weak);
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
 }
 
 .text-temp-hot {

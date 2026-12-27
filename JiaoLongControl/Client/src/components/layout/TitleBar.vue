@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import appIcon from '@/assets/app-icon.png'
 import { History } from '@lucide/vue'
 import { Window } from '@/utils/bridge'
 import { useActivityStore } from '@/stores/activity'
@@ -15,11 +16,7 @@ function handleMouseDown(e: MouseEvent) {
 <template>
   <div class="title-bar">
     <div class="drag-region" @mousedown="handleMouseDown">
-      <svg class="mark" viewBox="0 0 44 24" fill="currentColor" aria-hidden="true">
-        <path
-          d="M6 1h8L9 17h10l-2 6H1a1 1 0 0 1-1-1zM28 1h16l-2 6H31l-3 10h11l-2 6H22q-4 0-3-4l4-14q1-4 5-4Z"
-        />
-      </svg>
+      <img class="mark" :src="appIcon" alt="" draggable="false" />
       <span class="title">LongCore</span>
       <span class="sub">蛟龙 16 Pro 硬件控制中心</span>
     </div>
@@ -66,9 +63,8 @@ function handleMouseDown(e: MouseEvent) {
     -webkit-app-region: drag;
 
     .mark {
-      width: 36px;
-      height: 20px;
-      color: var(--accent);
+      width: 26px;
+      height: 26px;
       flex-shrink: 0;
     }
 

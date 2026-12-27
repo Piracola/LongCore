@@ -29,6 +29,13 @@ const outDir = path.join(root, argValue('out') ?? '.visual-qa')
 await mkdir(outDir, { recursive: true })
 
 const mockConfig = {
+  Safety: {
+    ThermalWatchdogEnabled: true,
+    ThermalWatchdogTempC: 98,
+    ThermalWatchdogSustainS: 10,
+    ThermalWatchdogReleaseC: 92,
+    ThermalWatchdogReleaseS: 30,
+  },
   Version: 'qa',
   App: {
     BootMinimized: false,
@@ -61,6 +68,12 @@ const mockConfig = {
   Fan: {
     Enabled: false,
     FanCurveMerge: true,
+    ServoMode: false,
+    NoiseTolerance: 1,
+    RpmCap: 3500,
+    CeilingTempWallC: 88,
+    CeilingEnabled: false,
+    CeilingAutoApplyOnBoot: false,
     TempAttackS: 5,
     TempReleaseS: 60,
     TempHysteresisC: 5,
@@ -123,26 +136,11 @@ const handlers = {
   'CPU.GetCpuUsage': () => hostOk(32),
   'CPU.GetCpuFrequency': () => hostOk(4200),
   'CPU.GetCpuVoltage': () => hostOk(1.15),
-  'CPU.GetCustomMode': () => hostOk(true),
   'RyzenSmu.GetSmuTelemetry': () =>
     hostOk({ Ppt: 42.5, Tdc: 48.2, Edc: 72.1, Temp: 74.5, FreqMhz: 4300, Usage: 28 }),
   'Fan.GetFanSpeed': () => hostOk({ CPUFanSpeed: 2800, GPUFanSpeed: 2100 }),
-  'NvidiaGpu.GetGpuName': () => hostOk('RTX 4070'),
-  'NvidiaGpu.GetGpuDriverVersion': () => hostOk('560.00'),
-  'NvidiaGpu.GetGpuDriverDate': () => hostOk('2026-01-01'),
-  'NvidiaGpu.GetGpuMemoryTotal': () => hostOk('8 GB'),
-  'NvidiaGpu.GetGpuBusWidth': () => hostOk('128-bit'),
-  'NvidiaGpu.GetGpuUtilization': () => hostOk(18),
-  'NvidiaGpu.GetGpuMemoryUtilization': () => hostOk(22),
-  'NvidiaGpu.GetGpuCoreClock': () => hostOk(1800),
-  'NvidiaGpu.GetGpuMemoryClock': () => hostOk(8000),
-  'NvidiaGpu.GetGpuFanSpeed': () => hostOk(2100),
-  'NvidiaGpu.GetGpuTemperature': () => hostOk(62),
-  // 契约（v4 §14.11）：AutoFan.IsRunning 必须 Success:true + Data=<bool>（见下方 Object.assign 处的说明）
-  'AutoFan.IsRunning': () => hostOk(false),
   'AutoFan.Start': () => hostOk(null),
   'AutoFan.Stop': () => hostOk(null),
-  'PerformanceMode.Get': () => hostOk(2),
   'PerformanceMode.Set': () => hostOk(null),
   'SystemInfo.GetSystemOverview': () =>
     hostOk({
@@ -154,11 +152,7 @@ const handlers = {
       CpuName: 'AMD Ryzen 9 8945HX',
       GpuName: 'RTX 4070',
     }),
-  'LogoLight.Get': () => hostOk('Open'),
-  'LogoLight.Set': () => hostOk(null),
-  'AutoStart.IsEnabled': () => hostOk(true),
   'AutoStart.Enable': () => hostOk(null),
-  'AutoStart.Disable': () => hostOk(null),
   'NvidiaGpu.GetGpuName': () => hostOk('RTX 4070'),
   'NvidiaGpu.GetGpuDriverVersion': () => hostOk('560.70'),
   'NvidiaGpu.GetGpuDriverDate': () => hostOk('2025-01-01'),
@@ -169,15 +163,11 @@ const handlers = {
   'NvidiaGpu.GetGpuCoreClock': () => hostOk(2100),
   'NvidiaGpu.GetGpuMemoryClock': () => hostOk(8000),
   'NvidiaGpu.GetGpuTemperature': () => hostOk(62),
-  'NvidiaGpu.GetGpuFanSpeed': () => hostOk(2100),
+  'NvidiaGpu.GetGpuFanSpeed': () => hostOk(35), // 驱动返回占空比，不能在 RPM 图表里使用。
   'NvidiaGpu.GetGpuCoreClockRange': () => hostOk({ Min: 900, Max: 2500 }),
   'NvidiaGpu.GetGpuMemoryClockRange': () => hostOk({ Min: 4000, Max: 10000 }),
   'NvidiaGpu.GetGpuPowerLimitRange': () => hostOk({ Min: 80, Max: 160 }),
   'NvidiaGpu.GetClockOffsetRange': () => hostOk({ Core: { Min: -200, Max: 300 }, Memory: { Min: -500, Max: 1500 } }),
-  'NvidiaGpu.GetClockOffsets': () => hostOk({ Core: 0, Memory: 0 }),
-  'NvidiaGpu.GetVoltageBoostPercent': () => hostOk(0),
-  'Power.GetCPUMaxFrequency': () => hostOk({ ac: 5200, dc: 5200 }),
-  'Power.GetTurboEnabled': () => hostOk({ ac: true, dc: true }),
 };
 
 /* ---- 已应用功能看板（概览页）用到的回读 getter 与移除方法 ----
@@ -195,7 +185,7 @@ function qaRead(key, value) {
 }
 Object.assign(handlers, {
   // 回读 getter（raw.* 命名空间，与 bridge.ts 的包装层调用一致）
-  'CPU.GetCustomMode': () => qaRead('CPU.GetCustomMode', true),
+  'CPU.GetCustomMode': () => qaRead('CPU.GetCustomMode', false),
   'Power.GetCPUMaxFrequency': () => qaRead('Power.GetCPUMaxFrequency', { ac: 5400, dc: 5400 }),
   // mockConfig 的 CpuTurbo=true，这里故意回读 false → 看板演示「配置开着、硬件没写进去」
   'Power.GetTurboEnabled': () => qaRead('Power.GetTurboEnabled', { ac: false, dc: false }),
@@ -293,125 +283,56 @@ await context.addInitScript(bridgeScript)
 const page = await context.newPage()
 page.on('pageerror', (e) => console.error('[pageerror]', e.message))
 
-async function forceTheme(theme) {
-  await page.evaluate((t) => {
-    if (window.__qaConfig?.App) window.__qaConfig.App.Theme = t
-    document.documentElement.dataset.theme = t
-    if (t === 'dark') document.body.setAttribute('arco-theme', 'dark')
-    else document.body.removeAttribute('arco-theme')
-    try {
-      localStorage.setItem('jl-theme', t)
-    } catch {
-      // localStorage 在隐私模式/受限上下文可能抛错, 忽略即可
+const labels = {
+  home: '概览',
+  cpu: 'CPU',
+  gpu: 'GPU',
+  'fan-curve': '风扇曲线',
+  smu: 'SMU',
+  settings: '系统',
+}
+const nav = page.getByRole('navigation', { name: '主导航' })
+async function gotoPage(id) {
+  await nav.getByRole('button', { name: labels[id], exact: true }).click()
+  await page
+    .locator(id === 'home' ? '.assembly img' : '.hardware-header img')
+    .evaluate((img) => img.decode())
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(400)
+}
+async function capture(name) {
+  await page.screenshot({ path: path.join(outDir, name + '.png') })
+  console.log('saved', name)
+}
+try {
+  await page.goto(url, { waitUntil: 'networkidle' })
+  const navCount = await nav.getByRole('button').count()
+  if (navCount !== Object.keys(labels).length) throw new Error(`主导航项数量异常，实际 ${navCount}`)
+  for (const theme of ['dark', 'light']) {
+    // 通过设置页切换，图表颜色与主题状态才能一起更新。
+    await gotoPage('settings')
+    await page
+      .getByRole('button', { name: theme === 'light' ? '白色主题' : '深色主题', exact: true })
+      .click()
+    await page.waitForFunction((t) => document.documentElement.dataset.theme === t, theme)
+    for (const id of Object.keys(labels)) {
+      await gotoPage(id)
+      await capture(id + '-' + theme)
+      if (id === 'home') {
+        await page.getByRole('button', { name: '功能明细与还原', exact: true }).click()
+        await page.locator('.feature-row').first().waitFor()
+        await capture('home-' + theme + '-bottom')
+      }
+      if (id === 'smu') {
+        await page.locator('.page-shell').evaluate((el) => (el.scrollTop = el.scrollHeight))
+        await capture('smu-' + theme + '-bottom')
+      }
     }
-  }, theme)
-}
-
-// Prefer click navigation over re-init for each page
-async function gotoPage(id, theme) {
-  await forceTheme(theme)
-  await page.evaluate(
-    ({ id, t }) => {
-      localStorage.setItem('jl-ui-page', id)
-      if (window.__qaConfig?.App) window.__qaConfig.App.Theme = t
-      document.documentElement.dataset.theme = t
-      if (t === 'dark') document.body.setAttribute('arco-theme', 'dark')
-      else document.body.removeAttribute('arco-theme')
-    },
-    { id, t: theme },
-  )
-  const labels = {
-    home: '概览',
-    cpu: 'CPU',
-    gpu: 'GPU',
-    smu: 'SMU',
-    'fan-curve': '风扇曲线',
-    settings: '系统',
   }
-  const btn = page.locator(`button[aria-label="${labels[id]}"]`)
-  if (await btn.count()) await btn.first().click()
-  await page.waitForTimeout(700)
+} finally {
+  await browser.close()
+  await server.close()
 }
-
-await page.goto(url, { waitUntil: 'networkidle' })
-await page.waitForTimeout(1000)
-
-// 主导航应提供六个独立页面。
-const navCount = await page.locator('nav[aria-label="主导航"] button').count()
-console.log(`nav items: ${navCount}`)
-if (navCount !== 6) throw new Error(`导航项数应为 6，实际 ${navCount}`)
-
-// Dark theme captures
-await page.evaluate(() => {
-  document.documentElement.dataset.theme = 'dark'
-  document.documentElement.setAttribute('arco-theme', 'dark')
-})
-await gotoPage('home', 'dark')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'home-dark.png') })
-console.log('saved home-dark')
-
-// 已应用功能看板在概览页下半页：滚到底再拍一张，确认表体（意图/实测/无法还原）逐行渲染
-await page.evaluate(() => {
-  const el = document.querySelector('.no-scrollbar.overflow-y-auto') || document.scrollingElement
-  if (el) el.scrollTop = el.scrollHeight
-})
-await page.waitForTimeout(400)
-await page.screenshot({ path: path.join(outDir, 'home-dark-bottom.png') })
-console.log('saved home-dark-bottom')
-
-await gotoPage('smu', 'dark')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'smu-dark.png') })
-console.log('saved smu-dark')
-await page.evaluate(() => {
-  const el = document.querySelector('.no-scrollbar.overflow-y-auto') || document.scrollingElement
-  if (el) el.scrollTop = el.scrollHeight
-})
-await page.waitForTimeout(400)
-await page.screenshot({ path: path.join(outDir, 'smu-dark-bottom.png') })
-console.log('saved smu-dark-bottom')
-
-await gotoPage('settings', 'dark')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'settings-dark.png') })
-console.log('saved settings-dark')
-
-await gotoPage('cpu', 'dark')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'cpu-dark.png') })
-console.log('saved cpu-dark')
-
-for (const id of ['gpu', 'fan-curve']) {
-  await gotoPage(id, 'dark')
-  await page.mouse.move(400, 400)
-  await page.screenshot({ path: path.join(outDir, `${id}-dark.png`) })
-  console.log(`saved ${id}-dark`)
-}
-
-// Light theme captures
-await page.evaluate(() => {
-  document.documentElement.dataset.theme = 'light'
-  document.documentElement.setAttribute('arco-theme', 'light')
-  document.body.removeAttribute('arco-theme')
-})
-await gotoPage('smu', 'light')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'smu-light.png') })
-console.log('saved smu-light')
-
-await gotoPage('settings', 'light')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'settings-light.png') })
-console.log('saved settings-light')
-
-await gotoPage('cpu', 'light')
-await page.mouse.move(400, 400)
-await page.screenshot({ path: path.join(outDir, 'cpu-light.png') })
-console.log('saved cpu-light')
-
-await browser.close()
-await server.close()
 
 // 旁挂元数据: docs/证据清单.md 要求截图的来源 = 提交号 + 主题 + 视口 + DPR + 工具版本,
 // 缺任一项即不可用作证据。缺这个文件, 出的图就还是 "provenance unknown"。

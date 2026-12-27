@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { AutoFanControl, Fan } from '@/utils/bridge'
 import { useConfigStore } from '@/stores/config'
@@ -52,7 +52,17 @@ export function useFanCurveEditor() {
   const currentPoints = computed(() =>
     activeTab.value === 'CPU' ? cpuPoints.value : gpuPoints.value,
   )
-  const currentTempRange = computed(() => (activeTab.value === 'CPU' ? [60, 95] : [60, 87]))
+  // 旧配置可能含默认温区以外的节点。载入时扩展一次坐标轴，拖动时保持坐标系稳定。
+  function tempRange(points: FanCurvePoint[], defaults: FanCurvePoint[]) {
+    const temperatures = [...defaults, ...points].map((p) => p.temp)
+    return [Math.min(...temperatures), Math.max(...temperatures)]
+  }
+  const tempRanges = reactive({
+    CPU: tempRange([], DEFAULT_CPU_CURVE),
+    GPU: tempRange([], DEFAULT_GPU_CURVE),
+  })
+  const currentTempRange = computed(() => tempRanges[activeTab.value])
+  const curvesReady = ref(false)
 
   // 纵轴上限对齐硬件真实上限 5800: 驱动侧 FanSpeedRawMax(Blding64)=58 会拒绝更高值,
   // 允许拖到 6800 只会得到一个永远不会被下发、还会被 ConfigRange 收敛的假值。
@@ -71,7 +81,9 @@ export function useFanCurveEditor() {
   const showEdit = ref(false)
   const editForm = reactive({ temp: 0, speed: 0 })
   // 曲线服务运行状态：镜像 fanStore 的常驻四态读数（null = 读不到，不得当 false 用）
-  const isServiceRunning = computed(() => fanStore.curveService.value ?? false)
+  const isServiceRunning = computed(() =>
+    fanStore.curveService.state === 'ok' ? fanStore.curveService.value : null,
+  )
   const serviceLoading = ref(false)
   const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const lastSavedAt = ref<number | null>(null)
@@ -82,6 +94,7 @@ export function useFanCurveEditor() {
 
   const isValidRender = computed(() => {
     return (
+      curvesReady.value &&
       width.value > 0 &&
       height.value > 0 &&
       currentPoints.value.every((p) => !isNaN(p.temp) && !isNaN(p.speed))
@@ -122,7 +135,6 @@ export function useFanCurveEditor() {
       if (newValue) {
         const result = await AutoFanControl.Start()
         if (!result.Success) throw new Error(result.Message || '自动风扇控制启用失败')
-        Message.success('自动风扇控制已启用')
         await persistServiceIntent(true)
       } else {
         // 关掉曲线开关**就是**交还 EC（README「与 EC 固件的关系」/ KNOWN_ISSUES 第 5 条
@@ -131,22 +143,21 @@ export function useFanCurveEditor() {
         if (!(await runHandoffToEcSteps())) {
           throw new Error(composite.state.value.message || '交还 EC 未完成，曲线开关未关闭')
         }
-        Message.info('自动风扇控制已停止，已交还 EC 固件温控')
       }
-      await AutoFanControl.IsRunning()
       await fanStore.refreshCurveService()
       const matches = isServiceRunning.value === !!newValue
+      if (matches) Message.success(newValue ? '应用内曲线已启用' : '已交还 EC 温控')
+      else Message.warning('已发送命令，风扇控制状态未确认')
       activity.record({
         source: 'user',
         intent: newValue ? '启用风扇曲线控制' : '停止风扇曲线控制',
         requestedValue: !!newValue,
-        outcome: matches ? 'applied' : 'failed',
+        outcome: matches ? 'applied' : 'accepted',
         reversible: 'c',
       })
       return matches
     } catch (error) {
       Message.error(error instanceof Error ? error.message : '操作失败，请检查日志')
-      await AutoFanControl.IsRunning()
       await fanStore.refreshCurveService().catch(() => undefined)
       activity.record({
         source: 'user',
@@ -162,29 +173,46 @@ export function useFanCurveEditor() {
   }
   const autoSave = async () => {
     saveState.value = 'saving'
+    const fan = configStore.config?.Fan
+    const previousCpu = fan?.CpuFanCurve
+    const previousGpu = fan?.GpuFanCurve
     try {
-      if (configStore.config) {
-        configStore.config.Fan.CpuFanCurve = cpuPoints.value
-        configStore.config.Fan.GpuFanCurve = gpuPoints.value
-        const result = (await configStore.saveConfig()) as
-          { Success?: boolean; Message?: string } | undefined
+      if (!fan) throw new Error('未读取风扇设置')
+      fan.CpuFanCurve = cpuPoints.value.map((p) => ({ ...p }))
+      fan.GpuFanCurve = gpuPoints.value.map((p) => ({ ...p }))
+      const submitted = fan.CpuFanCurve
+      try {
+        const result = await configStore.saveConfig()
         if (!result?.Success) throw new Error(result?.Message || '曲线保存失败')
+      } catch (err) {
+        // 只撤回当前提交，保留其他页面同时修改的设置。
+        if (fan.CpuFanCurve === submitted && previousCpu && previousGpu) {
+          fan.CpuFanCurve = previousCpu
+          fan.GpuFanCurve = previousGpu
+        }
+        throw err
+      }
+      if (fan.CpuFanCurve === submitted && autoSaveTimer === null) {
         lastSavedAt.value = Date.now()
         saveState.value = 'saved'
       }
     } catch (e) {
       saveState.value = 'error'
+      Message.error('风扇曲线未保存，请重新打开风扇曲线页核对设置。')
       console.error('Save failed:', e)
     }
   }
   watch(
     [cpuPoints, gpuPoints],
     () => {
+      if (!curvesReady.value) return // 打开页面加载存档时不能触发保存。
       if (autoSaveTimer) {
         clearTimeout(autoSaveTimer)
       }
+      saveState.value = 'saving'
       autoSaveTimer = window.setTimeout(() => {
-        autoSave()
+        autoSaveTimer = null
+        void autoSave()
       }, 500)
     },
     { deep: true },
@@ -202,6 +230,8 @@ export function useFanCurveEditor() {
    *   保存失败时 saveState 会亮「保存失败」, 用户能看到。
    */
   const resetToDefaults = () => {
+    tempRanges.CPU = tempRange([], DEFAULT_CPU_CURVE)
+    tempRanges.GPU = tempRange([], DEFAULT_GPU_CURVE)
     cpuPoints.value = DEFAULT_CPU_CURVE.map((p) => ({ ...p }))
     gpuPoints.value = DEFAULT_GPU_CURVE.map((p) => ({ ...p }))
     Message.info('两条曲线已恢复出厂默认，正在保存')
@@ -270,7 +300,7 @@ export function useFanCurveEditor() {
       return { temp: t, speed: s }
     })
     const validData = cleanData.filter(
-      (p: FanCurvePoint) => !isNaN(p.temp) && !isNaN(p.speed) && p.temp > 0,
+      (p: FanCurvePoint) => Number.isFinite(p.temp) && Number.isFinite(p.speed) && p.temp > 0,
     )
     return validData.length > 0 ? validData : null
   }
@@ -289,18 +319,27 @@ export function useFanCurveEditor() {
       resizeObserver.observe(containerRef.value)
     }
 
-    await checkServiceStatus()
-    await refreshCeilingState()
+    void checkServiceStatus()
+    void refreshCeilingState()
     try {
       if (!configStore.config) {
         await configStore.fetchConfig()
       }
       const advancedConfig = configStore.config?.Fan
+      if (!advancedConfig) {
+        saveState.value = 'error'
+        return
+      }
       const parsedCpu = parseConfigPoints(advancedConfig?.CpuFanCurve)
       if (parsedCpu) cpuPoints.value = parsedCpu
       const parsedGpu = parseConfigPoints(advancedConfig?.GpuFanCurve)
       if (parsedGpu) gpuPoints.value = parsedGpu
+      tempRanges.CPU = tempRange(cpuPoints.value, DEFAULT_CPU_CURVE)
+      tempRanges.GPU = tempRange(gpuPoints.value, DEFAULT_GPU_CURVE)
+      await nextTick()
+      curvesReady.value = true
     } catch (e) {
+      saveState.value = 'error'
       console.error(e)
     }
   })
@@ -308,7 +347,10 @@ export function useFanCurveEditor() {
   onUnmounted(() => {
     resizeObserver?.disconnect()
     window.removeEventListener('noise-ceiling-changed', refreshCeilingState)
-    if (autoSaveTimer) clearTimeout(autoSaveTimer)
+    if (autoSaveTimer !== null) {
+      clearTimeout(autoSaveTimer)
+      void autoSave() // 编辑后立即切页也要保存最后一次修改。
+    }
   })
 
   function onDragStart(index: number, e: MouseEvent) {
@@ -357,8 +399,8 @@ export function useFanCurveEditor() {
     menuVisible.value = true
 
     const rect = containerRef.value!.getBoundingClientRect()
-    menuPos.x = e.clientX - rect.left + 10
-    menuPos.y = e.clientY - rect.top
+    menuPos.x = Math.max(0, Math.min(e.clientX - rect.left + 10, rect.width - 160))
+    menuPos.y = Math.max(0, Math.min(e.clientY - rect.top, rect.height - 144))
   }
 
   function closeMenu() {
@@ -408,10 +450,20 @@ export function useFanCurveEditor() {
   }
 
   function onEditConfirm() {
-    if (selectedIndex.value === null) return
-    currentPoints.value[selectedIndex.value]!.temp = editForm.temp
-    currentPoints.value[selectedIndex.value]!.speed = editForm.speed
+    const index = selectedIndex.value
+    if (index === null) return false
+    const { temp, speed } = editForm
+    if (!Number.isInteger(temp) || temp < getMinTemp(index)! || temp > getMaxTemp(index)!) {
+      Message.warning(`请输入 ${getMinTemp(index)} 到 ${getMaxTemp(index)} °C 之间的整数温度`)
+      return false
+    }
+    if (!Number.isInteger(speed) || speed < FAN_MIN_RPM || speed > FAN_MAX_RPM) {
+      Message.warning(`请输入 ${FAN_MIN_RPM} 到 ${FAN_MAX_RPM} RPM 之间的整数转速`)
+      return false
+    }
+    currentPoints.value[index] = { temp, speed }
     showEdit.value = false
+    return true
   }
 
   /**
@@ -491,7 +543,7 @@ export function useFanCurveEditor() {
           },
         },
         {
-          label: '移除转速设置（撤掉手动掩码，EC 温控重新生效）',
+          label: '解除手动转速限制，恢复 EC 温控',
           transport: 'ec',
           requestedValue: null,
           run: async () => {
@@ -500,11 +552,11 @@ export function useFanCurveEditor() {
           },
         },
         {
-          label: '关闭「开机自动拉起曲线」意图并保存配置',
+          label: '关闭曲线自动启动并保存',
           transport: 'config',
           requestedValue: false,
           run: async () => {
-            if (!configStore.config) return { accepted: false, message: '配置未加载，意图未落盘' }
+            if (!configStore.config) return { accepted: false, message: '设置未加载，无法保存' }
             configStore.config.Fan.Enabled = false
             const res = (await configStore.saveConfig()) as
               { Success?: boolean; Message?: string } | undefined
@@ -515,7 +567,7 @@ export function useFanCurveEditor() {
           // 放在三步之后: 封顶启用时 Fan.Enabled 一定是 true(后端 UpdateFanCeiling 写的)。
           // 漏掉这一步, 交还完就会留下"Fan.Enabled=false 但 CeilingEnabled=true"的矛盾配置,
           // 下次开机 SelfStart 会按封顶把曲线重新拉起来 —— 用户以为交还了, 实际又被接管。
-          label: '关闭噪音封顶（降频与转速上限一起收回）',
+          label: '关闭噪音封顶并解除降频限制',
           transport: 'wmi',
           requestedValue: false,
           skippable: () => !ceilingEnabled.value,
@@ -629,18 +681,17 @@ export function useFanCurveEditor() {
    * 没启用 / 启用了但温度墙没确认下发(降频可能没生效) / 正常生效。
    */
   const ceilingHint = computed(() => {
-    if (!ceilingEnabled.value) return '开启后风扇最高只到设定转速；温度的上限交给 CPU 降频去守'
-    if (ceilingApplied.value === false)
-      return '已开启，但本进程未确认温度墙下发成功 —— 降频可能没生效，请查看日志'
+    if (!ceilingEnabled.value) return '限制两路风扇转速，CPU 达到温度上限时会降频。'
+    if (ceilingApplied.value === false) return '温度上限未确认，降频可能未生效。请检查日志。'
     // null = 还没读到。不能落到下面那句事实断言上（v4 §7：读不到必须显式标注）。
-    if (ceilingApplied.value === null) return '已开启，但还没读到硬件侧状态 —— 降频是否生效未知'
-    return `转速 ≤ ${ceilingRpm.value} RPM，CPU 到 ${ceilingTemp.value}℃ 自动降频`
+    if (ceilingApplied.value === null) return '未读到温度上限，降频是否生效未知。'
+    return `已启用转速上限，CPU 达到温度上限时会降频。`
   })
 
   const ceilingAutoApplyHint = computed(() =>
     ceilingAutoApply.value
-      ? `已记住 ${ceilingRpm.value} RPM / ${ceilingTemp.value}℃；LongCore 启动后自动启用（需开启「开机自启」）`
-      : '记住转速和温度上限；开启后，LongCore 启动时自动启用',
+      ? '下次启动 LongCore 时恢复封顶。'
+      : '下次启动 LongCore 时不自动恢复封顶。',
   )
 
   function ensureFanConfig(): boolean {
@@ -852,13 +903,16 @@ export function useFanCurveEditor() {
 
   const strategyLabel = computed(() => {
     const r = fanStore.curveService
-    if (r.value === true) return '应用内曲线接管'
-    if (r.value === false) return 'EC 自动控制'
+    if (r.value !== null) {
+      const label = r.value ? '应用内曲线' : 'EC 自动温控'
+      return r.state === 'stale' ? label + ' · 读数过期' : label
+    }
     return r.state === 'error' ? '读取失败' : '未知'
   })
 
   return {
     activeTab,
+    curvesReady,
     cpuPoints,
     gpuPoints,
     currentPoints,

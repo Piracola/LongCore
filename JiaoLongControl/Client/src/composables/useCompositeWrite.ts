@@ -208,8 +208,9 @@ export function useCompositeWrite() {
 
     state.value.partialApplied = partial
     state.value.phase = failed ? (partial ? 'partial' : 'failed') : 'success'
-    if (!failed) state.value.message = '全部步骤已应用'
-    else if (partial) state.value.message = `部分应用：前 ${succeeded} 项已生效，其余未执行`
+    if (!failed) state.value.message = '操作步骤已完成'
+    else if (partial)
+      state.value.message = `部分应用。已完成 ${succeeded} 步，未完成「${steps.find((s) => s.status === 'failed')?.label}」。`
     return event
   }
 

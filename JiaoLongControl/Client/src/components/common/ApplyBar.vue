@@ -66,7 +66,7 @@ const statusClass = computed(() => {
   <div class="apply-bar">
     <div class="apply-status" :class="statusClass" role="status" aria-live="polite">
       <span class="dot" aria-hidden="true" />
-      <span class="msg tnum">{{ currentStatus }}</span>
+      <span class="msg">{{ currentStatus }}</span>
     </div>
     <div class="apply-actions">
       <button v-if="showRetry" class="btn-ghost" type="button" @click="emit('retry')">重试</button>
@@ -86,7 +86,7 @@ const statusClass = computed(() => {
         :disabled="isBusy || disabled"
         @click="emit('apply')"
       >
-        {{ isBusy ? '应用中…' : applyLabel || '应用' }}
+        {{ applyLabel || '应用' }}
       </button>
     </div>
   </div>
@@ -108,7 +108,7 @@ const statusClass = computed(() => {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-base);
   color: var(--muted);
 
   .dot {
@@ -121,9 +121,7 @@ const statusClass = computed(() => {
   }
 
   .msg {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   &.st-pending {
@@ -143,10 +141,10 @@ const statusClass = computed(() => {
   }
 
   &.st-success {
-    color: #34d399;
+    color: var(--color-accent-green);
 
     .dot {
-      background: #34d399;
+      background: var(--color-accent-green);
     }
   }
 
@@ -174,48 +172,12 @@ const statusClass = computed(() => {
   flex-shrink: 0;
 }
 
-.btn-ghost {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hair-strong);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-
-  &:hover {
-    color: var(--ink);
-    background: rgba(255, 255, 255, 0.04);
+@media (max-width: 750px) {
+  .apply-bar {
+    flex-wrap: wrap;
   }
-}
-
-.btn-danger {
-  background: #e11d48;
-  color: #fff;
-
-  &:hover:not(:disabled) {
-    filter: brightness(1.08);
+  .apply-actions {
+    margin-left: auto;
   }
-}
-
-[data-theme='light'] .btn-ghost:hover {
-  background: rgba(13, 14, 21, 0.04);
-}
-
-/* 禁用必须有可见反馈：此前按钮只是"点不动"，看不出是被禁用还是坏了 */
-.btn-ghost:disabled,
-.btn-apply:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-ghost:disabled:hover {
-  color: var(--muted);
-  background: transparent;
 }
 </style>

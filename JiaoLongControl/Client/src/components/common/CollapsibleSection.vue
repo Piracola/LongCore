@@ -58,7 +58,7 @@ function toggle() {
           </svg>
         </span>
         <span class="section-label !mb-0">{{ title }}</span>
-        <span v-if="summary" class="summary tnum" :class="`t-${tone}`">{{ summary }}</span>
+        <span v-if="summary" class="summary" :class="`t-${tone}`">{{ summary }}</span>
       </button>
     </h3>
     <div v-show="open" :id="bodyId" class="body">
@@ -109,7 +109,7 @@ function toggle() {
 
 .summary {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--text-sm);
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--hair);

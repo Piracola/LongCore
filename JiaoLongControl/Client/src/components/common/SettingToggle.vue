@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import SettingCardComponent from '@/components/common/SettingCardComponent.vue'
 import { useConfigStore } from '@/stores/config'
@@ -39,6 +39,9 @@ const flashStyle = computed(() =>
 )
 
 onMounted(() => configStore.fetchConfig())
+onUnmounted(() => {
+  if (flashTimer !== null) window.clearTimeout(flashTimer)
+})
 
 function readValue(): boolean | undefined {
   let node: unknown = configStore.config
@@ -49,7 +52,7 @@ function readValue(): boolean | undefined {
   return typeof node === 'boolean' ? node : undefined
 }
 
-const value = computed(() => readValue() ?? false)
+const value = computed(readValue)
 
 function writePath(v: unknown) {
   const segs = props.configPath.split('.')
@@ -63,20 +66,21 @@ function writePath(v: unknown) {
 async function onChange(next: string | number | boolean) {
   if (typeof next !== 'boolean' || !configStore.config) return
   const prev = readValue()
+  if (loading.value || prev === undefined) return
   loading.value = true
   try {
     writePath(next)
     const res = await configStore.saveConfig()
     if (!res?.Success) {
       writePath(prev)
-      Message.error(res?.Message || '保存失败')
+      Message.error(res?.Message || `未能保存「${props.title}」`)
       flashCard('error')
     } else {
       flashCard('success')
     }
   } catch (e) {
     writePath(prev)
-    Message.error('保存失败')
+    Message.error(`未能保存「${props.title}」`)
     flashCard('error')
     console.error(e)
   } finally {
@@ -93,7 +97,16 @@ async function onChange(next: string | number | boolean) {
     :style="flashStyle"
   >
     <template #extra>
-      <a-switch :model-value="value" :loading="loading" @change="onChange($event)">
+      <span v-if="value === undefined" class="control-note">{{
+        configStore.loading ? '正在读取…' : '未读到设置'
+      }}</span>
+      <a-switch
+        v-else
+        :aria-label="title"
+        :model-value="value"
+        :loading="loading"
+        @change="onChange($event)"
+      >
         <template #checked-icon>
           <icon-check />
         </template>

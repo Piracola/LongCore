@@ -110,5 +110,12 @@ export interface JiaoLongConfigType {
   Gpu: GpuSectionType
   Fan: FanSectionType
   Smu: SmuSectionType
+  Safety?: {
+    ThermalWatchdogEnabled: boolean
+    ThermalWatchdogTempC: number
+    ThermalWatchdogSustainS: number
+    ThermalWatchdogReleaseC: number
+    ThermalWatchdogReleaseS: number
+  }
   Log: LogSectionType
 }

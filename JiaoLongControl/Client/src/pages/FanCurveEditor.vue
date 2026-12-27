@@ -1,11 +1,18 @@
 <script lang="ts" setup>
+import HardwareHeader from '@/components/common/HardwareHeader.vue'
+import fanImage from '@/assets/fan-module.webp'
+import { useSystemInfoStore } from '@/stores/systemInfo'
+import { Fan, Volume1 } from '@lucide/vue'
+import { chartTheme } from '@/theme/theme'
 import FanSpeed from '@/components/common/FanSpeed.vue'
 import PageShell from '@/components/common/PageShell.vue'
 import CompositeSteps from '@/components/common/CompositeSteps.vue'
 import { useFanCurveEditor } from '@/composables/useFanCurveEditor'
 
+const info = useSystemInfoStore()
 const {
   activeTab,
+  curvesReady,
   currentPoints,
   currentTempRange,
   speedRange,
@@ -63,6 +70,16 @@ const {
   onEditConfirm,
 } = useFanCurveEditor()
 
+function editNode(index: number) {
+  selectedIndex.value = index
+  openEditModal()
+}
+
+function selectCurve(name: 'CPU' | 'GPU') {
+  activeTab.value = name
+  onTabChange()
+}
+
 function formatSavedAt(value: number | null) {
   if (value === null) return '尚未修改'
   return new Date(value).toLocaleTimeString('zh-CN', { hour12: false })
@@ -70,180 +87,76 @@ function formatSavedAt(value: number | null) {
 </script>
 
 <template>
-  <PageShell
-    title="风扇曲线编辑器"
-    subtitle="拖动节点编辑 CPU/GPU 曲线；运行状态、保存结果与当前控制策略始终可见。"
-  >
-    <div class="w-full space-y-6">
-      <div class="curve-status" role="status" aria-live="polite">
-        <div>
-          <span class="k">当前曲线</span>
-          <strong>{{ activeTab }} 曲线</strong>
-        </div>
-        <div>
-          <span class="k">当前策略</span>
-          <strong>{{ strategyLabel }}</strong>
-        </div>
-        <div>
-          <span class="k">配置状态</span>
-          <strong>{{
-            saveState === 'saving'
-              ? '保存中…'
-              : saveState === 'error'
-                ? '保存失败'
-                : saveState === 'saved'
-                  ? '已保存'
-                  : '未保存'
-          }}</strong>
-        </div>
-        <div>
-          <span class="k">最后保存</span>
-          <strong class="tnum">{{ formatSavedAt(lastSavedAt) }}</strong>
-        </div>
-      </div>
-      <div v-if="locked" class="curve-gate">
-        <span>
-          当前为固件档位，风扇由 EC 固件表管理。曲线编辑仅对「自定义」档位开放， 请先在概览页切换。
-        </span>
-      </div>
-      <a-card class="ceiling-card" :bordered="false">
-        <div class="ceiling-head">
-          <div class="ceiling-head-text">
-            <div class="ceiling-title">
-              噪音封顶
-              <a-tag
-                v-if="ceilingEnabled"
-                :color="ceilingApplied === true ? 'green' : 'orange'"
-                bordered
-                class="ceiling-tag"
-              >
-                {{
-                  ceilingApplied === true
-                    ? '生效中'
-                    : ceilingApplied === false
-                      ? '未确认'
-                      : '未读到'
-                }}
-              </a-tag>
-            </div>
-            <div class="sub-info">{{ ceilingHint }}</div>
-          </div>
-          <a-switch
-            :model-value="ceilingEnabled"
-            :loading="ceilingBusy"
-            :disabled="ceilingAutoBusy || ceilingApplyInFlight"
-            :before-change="handleCeilingToggle"
-            class="switch-accent"
-          />
-        </div>
-
-        <div class="ceiling-rows">
-          <div class="ceiling-row">
-            <span class="ceiling-label">转速上限</span>
-            <a-slider
-              v-model="ceilingRpm"
-              :min="speedRange[0]"
-              :max="speedRange[1]"
-              :step="100"
-              class="ceiling-slider"
-              @change="scheduleCeilingApply"
-            />
-            <span class="ceiling-value tnum">{{ ceilingRpm }} RPM</span>
-          </div>
-          <div class="ceiling-row">
-            <span class="ceiling-label">温度上限</span>
-            <a-slider
-              v-model="ceilingTemp"
-              :min="ceilingTempRange[0]"
-              :max="ceilingTempRange[1]"
-              :step="1"
-              class="ceiling-slider"
-              @change="scheduleCeilingApply"
-            />
-            <span class="ceiling-value tnum">{{ ceilingTemp }} °C</span>
-          </div>
-        </div>
-
-        <div class="ceiling-auto">
-          <div class="ceiling-auto-text">
-            <span class="ceiling-auto-label">启动时自动应用</span>
-            <span class="ceiling-auto-hint">{{ ceilingAutoApplyHint }}</span>
-          </div>
-          <a-switch
-            :model-value="ceilingAutoApply"
-            :loading="ceilingAutoBusy"
-            :disabled="ceilingBusy || ceilingApplyInFlight"
-            :before-change="handleCeilingAutoApplyToggle"
-            aria-label="启动时自动应用噪音封顶"
-            class="switch-accent"
-          />
-        </div>
-
-        <div class="sub-info ceiling-note">
-          开启后两路风扇都不超过上面的转速，温度由 CPU 降频守住（会掉一点帧率，这是用性能换安静）。
-          降频要占用「自定义功耗」子状态，所以生效期间概览页显示「自定义」；切到三档会关闭封顶，
-          要恢复安静请重新开启；开启「启动时自动应用」时下次启动会恢复。
-        </div>
-      </a-card>
-
-      <a-card class="fan-curve-card" :bordered="false" @click="closeMenu">
+  <PageShell title="风扇曲线编辑器" hide-title>
+    <HardwareHeader
+      :image="fanImage"
+      title="风扇曲线"
+      :detail="strategyLabel"
+      :metrics="[
+        {
+          label: 'CPU 风扇',
+          value: info.fanSpeedValue?.CPUFanSpeed,
+          unit: 'RPM',
+          stale: info.fanSpeed.state === 'stale',
+        },
+        {
+          label: 'GPU 风扇',
+          value: info.fanSpeedValue?.GPUFanSpeed,
+          unit: 'RPM',
+          stale: info.fanSpeed.state === 'stale',
+        },
+        {
+          label: 'CPU 温度',
+          value: info.cpuTempValue,
+          unit: '°C',
+          stale: info.cpuTemp.state === 'stale',
+        },
+        {
+          label: 'GPU 温度',
+          value: info.gpuTemp,
+          unit: '°C',
+          stale: info.gpuDynamic.state === 'stale',
+        },
+      ]"
+    />
+    <div class="control-grid">
+      <section class="panel-card fan-curve-card" @click="closeMenu" @keydown.esc="closeMenu">
         <div class="header-info">
-          <!-- 左侧：CPU/GPU 切换及移除设置 -->
-          <div class="info-section">
-            <a-space size="medium">
-              <a-radio-group
-                v-model="activeTab"
-                type="button"
-                :class="['radio-group-dark', activeTab === 'GPU' ? 'radio-gpu' : '']"
-                @change="onTabChange"
-              >
-                <a-radio value="CPU">CPU 曲线</a-radio>
-                <a-radio value="GPU">GPU 曲线</a-radio>
-              </a-radio-group>
-              <a-popconfirm
-                content="把 CPU / GPU 两条曲线都恢复为出厂默认？当前曲线将被覆盖，服务开关不受影响。"
-                ok-text="恢复默认"
-                cancel-text="取消"
-                type="warning"
-                @ok="resetToDefaults"
-              >
-                <button
-                  class="btn-ghost btn-apply-sm"
-                  :disabled="locked"
-                  title="CPU/GPU 曲线恢复出厂值并保存（曲线服务开关不受影响）"
-                >
-                  恢复默认
-                </button>
-              </a-popconfirm>
-              <button
-                class="btn-danger btn-apply-sm"
-                :disabled="locked"
-                title="停曲线服务 + 撤掉手动掩码 + 关闭开机自动拉起，把风扇交还 EC 固件温控"
-                @click="handleHandoffToEc"
-              >
-                交还 EC 固件温控
-              </button>
-            </a-space>
+          <div class="curve-tabs" role="group" aria-label="编辑曲线">
+            <button
+              v-for="name in ['CPU', 'GPU'] as const"
+              :key="name"
+              type="button"
+              :aria-pressed="activeTab === name"
+              @click="selectCurve(name)"
+            >
+              {{ name }} 曲线
+            </button>
           </div>
-          <div class="control-section">
-            <a-space size="medium">
-              <a-tag :color="isServiceRunning ? 'green' : 'gray'" bordered class="status-tag">
-                <template #icon>
-                  <div :class="['status-dot', { active: isServiceRunning }]"></div>
-                </template>
-                {{ isServiceRunning ? '运行中' : '已停止' }}
-              </a-tag>
-
-              <a-switch
-                :model-value="isServiceRunning"
-                :loading="serviceLoading"
-                :disabled="locked"
-                :before-change="handleServiceToggle"
-                class="switch-accent"
-              />
-            </a-space>
-          </div>
-          <div class="help-section sub-info">拖拽节点调整 / 右键管理节点</div>
+          <span class="control-note" role="status">{{
+            !curvesReady
+              ? saveState === 'error'
+                ? '未读到曲线设置'
+                : '正在读取…'
+              : saveState === 'saving'
+                ? '正在保存…'
+                : saveState === 'error'
+                  ? '保存失败'
+                  : saveState === 'saved'
+                    ? '已保存 ' + formatSavedAt(lastSavedAt)
+                    : '修改后自动保存'
+          }}</span>
+          <a-popconfirm
+            content="恢复两条默认曲线？现有 CPU 和 GPU 曲线会被覆盖，风扇控制方式保持不变。"
+            ok-text="恢复默认"
+            cancel-text="取消"
+            type="warning"
+            @ok="resetToDefaults"
+          >
+            <button type="button" class="btn-ghost" :disabled="locked || !curvesReady">
+              恢复默认曲线
+            </button>
+          </a-popconfirm>
         </div>
         <div ref="containerRef" class="svg-container">
           <svg
@@ -256,12 +169,12 @@ function formatSavedAt(value: number | null) {
           >
             <defs>
               <linearGradient id="cpu-glow" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.18" />
-                <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.0" />
+                <stop offset="0%" :stop-color="chartTheme.cpu" stop-opacity="0.18" />
+                <stop offset="100%" :stop-color="chartTheme.cpu" stop-opacity="0.0" />
               </linearGradient>
               <linearGradient id="gpu-glow" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#10B981" stop-opacity="0.25" />
-                <stop offset="100%" stop-color="#10B981" stop-opacity="0.0" />
+                <stop offset="0%" :stop-color="chartTheme.gpu" stop-opacity="0.25" />
+                <stop offset="100%" :stop-color="chartTheme.gpu" stop-opacity="0.0" />
               </linearGradient>
             </defs>
 
@@ -283,7 +196,7 @@ function formatSavedAt(value: number | null) {
                   )
                 "
                 :y2="height - padding.bottom"
-                style="stroke: color-mix(in srgb, var(--color-text-main) 3%, transparent)"
+                style="stroke: var(--hair)"
                 stroke-dasharray="3"
               />
               <line
@@ -293,7 +206,7 @@ function formatSavedAt(value: number | null) {
                 :y1="safeMapY(speedRange[0]! + ((i - 1) * (speedRange[1]! - speedRange[0]!)) / 10)"
                 :x2="width - padding.right"
                 :y2="safeMapY(speedRange[0]! + ((i - 1) * (speedRange[1]! - speedRange[0]!)) / 10)"
-                style="stroke: color-mix(in srgb, var(--color-text-main) 3%, transparent)"
+                style="stroke: var(--hair)"
                 stroke-dasharray="3"
               />
             </g>
@@ -310,8 +223,8 @@ function formatSavedAt(value: number | null) {
                 "
                 :y="height - 12"
                 text-anchor="middle"
-                style="fill: color-mix(in srgb, var(--color-text-main) 30%, transparent)"
-                font-size="9"
+                style="fill: var(--muted)"
+                font-size="12"
                 font-family="monospace"
               >
                 {{
@@ -329,8 +242,8 @@ function formatSavedAt(value: number | null) {
                   safeMapY(speedRange[0]! + ((i - 1) * (speedRange[1]! - speedRange[0]!)) / 5) + 3
                 "
                 text-anchor="end"
-                style="fill: color-mix(in srgb, var(--color-text-main) 30%, transparent)"
-                font-size="9"
+                style="fill: var(--muted)"
+                font-size="12"
                 font-family="monospace"
               >
                 {{ Math.round(speedRange[0]! + ((i - 1) * (speedRange[1]! - speedRange[0]!)) / 5) }}
@@ -343,7 +256,7 @@ function formatSavedAt(value: number | null) {
             <polyline
               :points="polylinePoints"
               fill="none"
-              :stroke="activeTab === 'CPU' ? '#60a5fa' : '#10B981'"
+              :stroke="activeTab === 'CPU' ? chartTheme.cpu : chartTheme.gpu"
               stroke-width="2.5"
               stroke-linejoin="round"
               stroke-linecap="round"
@@ -353,8 +266,13 @@ function formatSavedAt(value: number | null) {
                 :cx="safeMapX(p.temp)"
                 :cy="safeMapY(p.speed)"
                 r="14"
+                tabindex="0"
+                role="button"
+                :aria-label="`编辑节点 ${p.temp} °C，${p.speed} RPM`"
                 fill="transparent"
                 cursor="pointer"
+                @keydown.enter.prevent="editNode(index)"
+                @keydown.space.prevent="editNode(index)"
                 @mousedown.stop="onDragStart(index, $event)"
                 @contextmenu.prevent.stop="openContextMenu(index, $event)"
               />
@@ -362,7 +280,7 @@ function formatSavedAt(value: number | null) {
                 :cx="safeMapX(p.temp)"
                 :cy="safeMapY(p.speed)"
                 r="5"
-                :fill="activeTab === 'CPU' ? '#60a5fa' : '#10B981'"
+                :fill="activeTab === 'CPU' ? chartTheme.cpu : chartTheme.gpu"
                 stroke="#fff"
                 stroke-width="1.5"
                 style="pointer-events: none"
@@ -372,11 +290,16 @@ function formatSavedAt(value: number | null) {
                 :x="safeMapX(p.temp)"
                 :y="safeMapY(p.speed) - 15"
                 text-anchor="middle"
-                fill="#ffffff"
-                font-size="10"
+                fill="var(--ink)"
+                font-size="13"
                 font-weight="bold"
                 font-family="monospace"
-                style="pointer-events: none; text-shadow: 0 0 4px rgba(0, 0, 0, 0.8)"
+                style="
+                  pointer-events: none;
+                  paint-order: stroke;
+                  stroke: var(--bg-panel);
+                  stroke-width: 4;
+                "
               >
                 {{ p.temp }}°C / {{ p.speed }} RPM
               </text>
@@ -384,36 +307,32 @@ function formatSavedAt(value: number | null) {
           </svg>
 
           <div v-else class="loading-state">
-            <a-spin :size="20" />
-            <span class="ml-2 text-xs text-gray-500">{{
-              width === 0 ? '初始化编辑器视图...' : '数据失效'
+            <a-spin v-if="saveState !== 'error'" :size="20" />
+            <span class="ml-2 control-note">{{
+              saveState === 'error' ? '无法读取曲线，请重新打开此页面。' : '正在加载曲线…'
             }}</span>
           </div>
-        </div>
-        <div
-          v-if="menuVisible"
-          class="context-menu"
-          :style="menuStyle"
-          @click.stop
-          @contextmenu.prevent
-        >
-          <div class="menu-item" @click="onAddNode">在此处右侧添加节点</div>
           <div
-            class="menu-item border-t border-ink/[0.03]"
-            :class="{ disabled: !canDelete }"
-            @click="onRemoveNode"
+            v-if="menuVisible"
+            class="context-menu"
+            :style="menuStyle"
+            @click.stop
+            @contextmenu.prevent
           >
-            删除当前节点
-          </div>
-          <div class="menu-item border-t border-ink/[0.03]" @click="openEditModal">
-            编辑精确数值
+            <button type="button" class="menu-item" @click="onAddNode">在右侧添加节点</button>
+            <button type="button" class="menu-item" :disabled="!canDelete" @click="onRemoveNode">
+              删除节点
+            </button>
+            <button type="button" class="menu-item" @click="openEditModal">编辑数值</button>
           </div>
         </div>
         <a-modal
           v-model:visible="showEdit"
+          ok-text="保存"
+          cancel-text="取消"
           title="编辑转速节点"
           :mask-closable="false"
-          @ok="onEditConfirm"
+          :on-before-ok="onEditConfirm"
         >
           <a-space
             v-if="selectedIndex !== null"
@@ -423,6 +342,8 @@ function formatSavedAt(value: number | null) {
           >
             <a-input-number
               v-model="editForm.temp"
+              aria-label="节点温度（°C）"
+              :precision="0"
               :min="getMinTemp(selectedIndex)"
               :max="getMaxTemp(selectedIndex)"
               style="width: 100%"
@@ -431,6 +352,8 @@ function formatSavedAt(value: number | null) {
             </a-input-number>
             <a-input-number
               v-model="editForm.speed"
+              aria-label="节点转速（RPM）"
+              :precision="0"
               :min="speedRange[0]"
               :max="speedRange[1]"
               style="width: 100%"
@@ -439,398 +362,237 @@ function formatSavedAt(value: number | null) {
             </a-input-number>
           </a-space>
         </a-modal>
-      </a-card>
-      <CompositeSteps
-        :steps="composite.state.value.steps"
-        :partial="composite.state.value.partialApplied"
-        :message="composite.state.value.message"
-      />
-      <FanSpeed></FanSpeed>
+
+        <div class="guide control-note">
+          <span>转速（RPM）</span><span>拖动节点调整转速，右键管理节点，回车编辑数值</span>
+        </div>
+      </section>
+      <aside class="control-stack">
+        <section class="panel-card control-panel">
+          <div class="ceiling-head">
+            <h2 class="section-label"><Fan />应用内曲线</h2>
+            <span v-if="isServiceRunning === null" class="control-note">状态未确认</span>
+            <a-switch
+              v-else
+              :model-value="isServiceRunning"
+              aria-label="应用内曲线"
+              :loading="serviceLoading"
+              :disabled="locked || composite.isBusy.value"
+              :before-change="handleServiceToggle"
+            />
+          </div>
+          <p class="control-note">关闭后由电脑内置的 EC 自动温控，同时关闭噪音封顶。</p>
+          <a-popconfirm
+            content="交还 EC 温控？将停止应用内曲线，关闭噪音封顶和曲线自动启动。"
+            type="warning"
+            ok-text="交还 EC 温控"
+            cancel-text="取消"
+            @ok="handleHandoffToEc"
+          >
+            <button
+              type="button"
+              class="btn-ghost w-full mt-3"
+              :disabled="locked || serviceLoading || composite.isBusy.value"
+            >
+              交还 EC 温控
+            </button>
+          </a-popconfirm>
+        </section>
+        <section class="panel-card control-panel">
+          <div class="ceiling-head">
+            <h2 class="section-label"><Volume1 />噪音封顶</h2>
+            <a-switch
+              :model-value="ceilingEnabled"
+              aria-label="噪音封顶"
+              :loading="ceilingBusy"
+              :disabled="ceilingAutoBusy || ceilingApplyInFlight"
+              :before-change="handleCeilingToggle"
+            />
+          </div>
+          <p class="control-note" :class="{ warn: ceilingEnabled && !ceilingApplied }">
+            {{ ceilingHint }}
+          </p>
+          <div class="ceiling-rows">
+            <div class="ceiling-row">
+              <span class="ceiling-label">转速上限</span>
+              <a-slider
+                v-model="ceilingRpm"
+                aria-label="转速上限"
+                :min="speedRange[0]"
+                :max="speedRange[1]"
+                :step="100"
+                class="ceiling-slider"
+                @change="scheduleCeilingApply"
+              />
+              <span class="ceiling-value tnum">{{ ceilingRpm }} RPM</span>
+            </div>
+            <div class="ceiling-row">
+              <span class="ceiling-label">温度上限</span>
+              <a-slider
+                v-model="ceilingTemp"
+                aria-label="温度上限"
+                :min="ceilingTempRange[0]"
+                :max="ceilingTempRange[1]"
+                :step="1"
+                class="ceiling-slider"
+                @change="scheduleCeilingApply"
+              />
+              <span class="ceiling-value tnum">{{ ceilingTemp }} °C</span>
+            </div>
+          </div>
+
+          <div class="ceiling-auto">
+            <div class="ceiling-auto-text">
+              <span class="ceiling-auto-label">启动时自动应用</span>
+              <span class="ceiling-auto-hint">{{ ceilingAutoApplyHint }}</span>
+            </div>
+            <a-switch
+              :model-value="ceilingAutoApply"
+              :loading="ceilingAutoBusy"
+              :disabled="ceilingBusy || ceilingApplyInFlight"
+              :before-change="handleCeilingAutoApplyToggle"
+              aria-label="启动时自动应用噪音封顶"
+              class="switch-accent"
+            />
+          </div>
+
+          <p class="control-note">
+            封顶会启用自定义功耗，可能降低帧率。切换到办公、游戏或狂飙会关闭封顶。
+          </p>
+        </section>
+      </aside>
     </div>
+    <CompositeSteps
+      :steps="composite.state.value.steps"
+      :partial="composite.state.value.partialApplied"
+      :message="composite.state.value.message"
+    />
+    <FanSpeed />
   </PageShell>
 </template>
-
-<style lang="scss" scoped>
-.curve-status {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel);
-  overflow: hidden;
-
-  > div {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 12px 14px;
-    border-right: 1px solid var(--hair);
-
-    &:last-child {
-      border-right: 0;
-    }
-  }
-
-  .k {
-    color: var(--weak);
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  strong {
-    color: var(--ink);
-    font-size: 12px;
-    font-weight: 600;
-  }
-}
-
-.ceiling-card {
-  background: var(--bg-panel) !important;
-  border: 1px solid var(--hair) !important;
-  border-radius: var(--radius-lg) !important;
-
-  :deep(.arco-card-body) {
-    padding: 14px 16px;
-  }
-}
-
-.ceiling-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.ceiling-head-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.ceiling-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ceiling-tag {
-  font-size: 10px;
-}
-
-.ceiling-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.ceiling-row {
-  display: grid;
-  grid-template-columns: 60px minmax(0, 1fr) 86px;
-  align-items: center;
-  gap: 12px;
-}
-
-.ceiling-label {
-  color: var(--weak);
-  font-size: 11px;
-}
-
-.ceiling-value {
-  color: var(--ink);
-  font-size: 12px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.ceiling-slider {
-  min-width: 0;
-}
-
-.ceiling-auto {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hair);
-}
-
-.ceiling-auto-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.ceiling-auto-label {
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.ceiling-auto-hint {
-  color: var(--weak);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.ceiling-note {
-  margin-top: 12px;
-  color: var(--weak);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
+<style scoped lang="scss">
 .fan-curve-card {
-  height: 400px;
-  position: relative;
-  user-select: none;
-  background: var(--bg-panel) !important;
-  border: 1px solid var(--hair) !important;
-  border-radius: var(--radius-lg);
-  box-shadow: none;
-
-  :deep(.arco-card-body) {
-    height: 100%;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-}
-
-.header-info {
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--color-line-soft);
+  min-width: 0;
+  align-self: stretch;
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
+}
+.header-info,
+.ceiling-head,
+.ceiling-auto,
+.guide {
+  display: flex;
   align-items: center;
-  font-size: 12px;
-  color: color-mix(in srgb, var(--color-text-main) 85%, transparent);
-  height: 54px;
-
-  .info-section {
-    flex: 1.5;
-    display: flex;
-    align-items: center;
-  }
-
-  .control-section {
-    flex: 1;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-
-    .status-tag {
-      display: flex;
-      align-items: center;
-      background-color: color-mix(in srgb, var(--color-text-main) 2%, transparent) !important;
-      border: 1px solid var(--color-line-soft) !important;
-      color: color-mix(in srgb, var(--color-text-main) 60%, transparent);
-      height: 24px;
-      padding: 0 8px;
-    }
-
-    .status-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background-color: #86909c;
-      margin-right: 6px;
-      transition: background-color var(--dur-fast) var(--ease-out);
-
-      /* 静态绿点即够: 颜色已经表达了运行状态。
-       * 原实现是 box-shadow 逐帧重绘的 2s 无限脉冲 —— 纯装饰且不可合成。 */
-      &.active {
-        background-color: #00b42a;
-      }
-    }
-  }
-
-  .help-section {
-    flex: 1;
-    text-align: right;
-  }
-
-  .sub-info {
-    color: color-mix(in srgb, var(--color-text-main) 40%, transparent);
-  }
+  justify-content: space-between;
+  gap: 10px;
 }
-
-.svg-container {
-  flex: 1;
-  width: 100%;
-  position: relative;
-  overflow: hidden;
-  background: transparent;
-
-  .loading-state {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: color-mix(in srgb, var(--color-text-main) 40%, transparent);
-    font-size: 13px;
-  }
+.header-info,
+.guide {
+  padding: 14px var(--panel-padding);
+  flex-wrap: wrap;
 }
-
-.context-menu {
-  position: absolute;
-  z-index: 999;
-  background: var(--bg-raised);
-  border-radius: 6px;
-  box-shadow: 0 8px 24px var(--color-shadow-pop);
-  border: 1px solid var(--color-line);
-  min-width: 140px;
-  padding: 4px 0;
-  /* 入场: 从触发点缩放生长(origin 由 menuStyle 内联 transform-origin 指定) */
-  opacity: 1;
-  transform: scale(1);
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-
-  @starting-style {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-
-  .menu-item {
-    padding: 8px 16px;
-    cursor: pointer;
-    font-size: 12px;
-    color: color-mix(in srgb, var(--color-text-main) 80%, transparent);
-    transition:
-      background-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out),
-      transform var(--dur-press) var(--ease-out);
-
-    &:hover {
-      background: rgba(138, 43, 226, 0.15);
-      color: #a855f7;
-    }
-
-    &:active {
-      transform: scale(0.98);
-    }
-
-    &.disabled {
-      color: color-mix(in srgb, var(--color-text-main) 25%, transparent);
-      cursor: not-allowed;
-      background: transparent !important;
-    }
-  }
+.header-info {
+  border-bottom: 1px solid var(--hair);
 }
-:deep(.radio-group-dark.arco-radio-group-button) {
-  background-color: color-mix(in srgb, var(--color-text-main) 3%, transparent) !important;
-  border: 1px solid var(--color-line-soft) !important;
-  border-radius: 8px !important;
-  padding: 2px !important;
-
-  .arco-radio-button {
-    background-color: transparent !important;
-    border: none !important;
-    color: color-mix(in srgb, var(--color-text-main) 50%, transparent) !important;
-    border-radius: 6px !important;
-    font-weight: 500 !important;
-    font-size: 11px !important;
-    transition:
-      background-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out) !important;
-    padding: 0 10px !important;
-    height: 24px !important;
-    line-height: 24px !important;
-
-    &:not(.arco-radio-button-checked):hover {
-      background-color: var(--color-line-soft) !important;
-      color: color-mix(in srgb, var(--color-text-main) 80%, transparent) !important;
-    }
-
-    &.arco-radio-button-checked {
-      background-color: var(--accent) !important;
-      color: var(--accent-ink) !important;
-    }
-  }
+.guide {
+  border-top: 1px solid var(--hair);
+  font-size: 13px;
 }
-
-:deep(.arco-radio-group-button) {
-  .arco-radio-button.arco-radio-button-checked {
-    background-color: var(--accent) !important;
-    color: var(--accent-ink) !important;
-    box-shadow: none !important;
-  }
-}
-
-:deep(.arco-modal) {
-  background-color: var(--color-panel-bg) !important;
-  border: 1px solid var(--color-line) !important;
-  border-radius: 12px !important;
-  box-shadow: 0 12px 36px var(--color-shadow-pop) !important;
-
-  .arco-modal-header {
-    border-bottom: 1px solid var(--color-line-soft) !important;
-    .arco-modal-title {
-      color: var(--color-text-main) !important;
-      font-size: 13px !important;
-    }
-  }
-
-  .arco-input-number {
-    background-color: var(--color-panel-elevated) !important;
-    border: 1px solid var(--color-line-soft) !important;
-    color: var(--color-text-main) !important;
-    border-radius: 8px !important;
-    overflow: hidden;
-
-    .arco-input-number-prepend {
-      background-color: var(--color-panel-bg) !important;
-      border-right: 1px solid var(--color-line-soft) !important;
-      color: color-mix(in srgb, var(--color-text-main) 50%, transparent) !important;
-      font-size: 11px !important;
-    }
-  }
-
-  .arco-modal-footer {
-    border-t: 1px solid var(--color-line-soft) !important;
-  }
-}
-
-/* ===== 动效令牌驱动的局部过渡 (替代原 transition-all) ===== */
-.tok-btn {
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.tok-btn:active {
-  transform: scale(0.97);
-}
-
-.svg-placeholder {
-  display: grid;
-  place-items: center;
-  min-height: 220px;
-  color: var(--weak);
-  font-size: 12px;
-  text-align: center;
-}
-
-.curve-gate {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--muted);
+.curve-tabs {
+  display: flex;
   background: var(--bg-inset);
   border: 1px solid var(--hair);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+}
+.curve-tabs button {
+  padding: 8px 22px;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  border-radius: 7px;
+}
+.curve-tabs [aria-pressed='true'] {
+  background: var(--action-blue);
+  color: white;
+}
+.svg-container {
+  flex: 1;
+  min-height: 325px;
+  position: relative;
+  overflow: hidden;
+}
+.svg-container svg {
+  position: absolute;
+  inset: 0;
+}
+.svg-container circle:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.context-menu {
+  position: absolute;
+  z-index: 2;
+  width: 154px;
+  padding: 5px;
+  background: var(--bg-raised);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 6px 20px var(--color-shadow-pop);
+}
+.menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.menu-item:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.menu-item:disabled {
+  color: var(--weak);
+  cursor: not-allowed;
+}
+.loading-state {
+  text-align: center;
+  padding: 70px;
+}
+.ceiling-head {
+  margin-bottom: 10px;
+}
+.ceiling-head .section-label {
+  margin: 0;
+}
+.ceiling-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  margin-block: 14px;
+}
+.ceiling-value {
+  font-weight: 600;
+  color: var(--accent);
+  text-align: right;
+  min-width: 72px;
+}
+.ceiling-auto {
+  padding-top: 12px;
+  margin-block: 12px;
+  border-top: 1px solid var(--hair);
+}
+.ceiling-auto-label {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ceiling-auto-hint {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+  font-size: 13px;
+}
+.warn {
+  color: var(--temp-hot);
 }
 </style>

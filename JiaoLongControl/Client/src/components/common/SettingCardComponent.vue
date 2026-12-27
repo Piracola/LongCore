@@ -6,25 +6,59 @@ defineProps<{
 </script>
 
 <template>
-  <!-- 容器本身不是可点元素, 因此对 hover 完全无响应:
-   * 原有 hover:border/hover:shadow 会暗示"可点"= 误导, 且是紫辉光(AI 味)。
-   * 也去掉 transition-all(无界属性动画)。 -->
-  <div class="panel-card p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-    <div class="flex-1 min-w-0 space-y-1.5">
-      <h3 class="text-[15px] font-semibold text-ink tracking-wide">
-        {{ title }}
-      </h3>
-      <p v-if="description" class="text-[13px] text-muted font-normal leading-relaxed">
-        {{ description }}
-      </p>
-      <div v-else class="text-[13px] text-muted font-normal leading-relaxed">
-        <slot name="description"></slot>
-      </div>
+  <div class="setting-row">
+    <div>
+      <h3>{{ title }}</h3>
+      <p v-if="description" class="control-note">{{ description }}</p>
+      <div v-else-if="$slots.description" class="control-note"><slot name="description" /></div>
     </div>
-    <div class="flex items-center gap-3 shrink-0 self-center sm:mt-0.5">
-      <slot name="extra"></slot>
-    </div>
+    <slot name="extra" />
   </div>
 </template>
-
-<style scoped></style>
+<style scoped lang="scss">
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  border-top: 1px solid var(--hair);
+  padding-block: 18px;
+  min-height: 76px;
+}
+h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.control-note {
+  margin-top: 5px;
+}
+:deep(.seg-group) {
+  display: flex;
+  flex-wrap: wrap;
+  background: var(--bg-inset);
+  padding: 3px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-lg);
+  flex-shrink: 0;
+}
+:deep(.seg-opt) {
+  padding: 7px 14px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+:deep(.seg-opt:hover) {
+  background: var(--color-overlay-strong);
+}
+:deep(.arco-switch) {
+  flex-shrink: 0;
+}
+@media (max-width: 1050px) {
+  .setting-row:has(.seg-group) {
+    align-items: start;
+    flex-direction: column;
+    gap: 10px;
+  }
+}
+</style>

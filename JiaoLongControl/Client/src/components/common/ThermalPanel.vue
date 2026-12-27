@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, type Ref } from 'vue'
+import { FAN_MAX_RPM } from '@/constants'
 import { useSystemInfoStore } from '@/stores/systemInfo'
 import { tempLevel, tempLevelHys } from '@/utils/temperature'
 import coolingModule from '@/assets/cooling-module.webp'
@@ -20,6 +21,7 @@ const sensors = computed(() => [
   {
     name: 'CPU',
     hubX: 350,
+    rpm: info.fanSpeedValue?.CPUFanSpeed ?? null,
     temp: info.cpuTempValue,
     level: cpuLevel.value,
     stale: info.cpuTemp.state === 'stale',
@@ -29,6 +31,7 @@ const sensors = computed(() => [
   {
     name: 'GPU',
     hubX: 1822,
+    rpm: info.fanSpeedValue?.GPUFanSpeed ?? null,
     temp: info.gpuTemp,
     level: gpuLevel.value,
     stale: info.gpuDynamic.state === 'stale',
@@ -37,20 +40,11 @@ const sensors = computed(() => [
   },
 ])
 
-const fanRpm = computed(() => {
-  const speed = info.fanSpeedValue
-  return speed ? Math.max(speed.CPUFanSpeed, speed.GPUFanSpeed) : null
-})
+function rpmScale(rpm: number) {
+  return clampScale((rpm / FAN_MAX_RPM) * 100)
+}
 
-// 缺测不能当作空闲，也不能把部分功耗当作整包估算。
-const packagePower = computed(() => {
-  const cpu = info.cpuUsageValue
-  const gpu = info.gpuUtilization
-  if (cpu === null || gpu === null) return null
-  return Math.round((cpu * 45 + gpu * 80) / 100)
-})
-
-// SVG 与散热模组共用原图坐标系。弧长归一化到 100，超过量程只限制指针，保留实际读数。
+// SVG 与散热模组共用原图坐标系。弧长归一化到 100，超过量程只限制弧线和指针，保留实际读数。
 const arc = 'M -213.77 95.18 A 234 234 0 1 1 213.77 95.18'
 function clampScale(value: number) {
   return Math.max(0, Math.min(100, value))
@@ -75,11 +69,11 @@ function clampScale(value: number) {
               <path :d="arc" stroke="#b1b4bd" stroke-width="43" />
               <path :d="arc" stroke="#5a5d62" stroke-width="39" />
               <path
-                v-if="sensor.temp !== null"
+                v-if="sensor.rpm !== null"
                 :d="arc"
                 class="range"
                 pathLength="100"
-                :stroke-dasharray="`${clampScale(sensor.temp)} 100`"
+                :stroke-dasharray="`${rpmScale(sensor.rpm)} 100`"
                 stroke-width="40"
                 stroke="currentColor"
               />
@@ -98,8 +92,8 @@ function clampScale(value: number) {
                 stroke-dasharray=".33 9.67"
               />
               <g
-                v-if="sensor.temp !== null"
-                :transform="`rotate(${(clampScale(sensor.temp) - 50) * 2.28})`"
+                v-if="sensor.rpm !== null"
+                :transform="`rotate(${(rpmScale(sensor.rpm) - 50) * 2.28})`"
                 stroke-linecap="round"
               >
                 <path d="M0 -263V-179" stroke="currentColor" stroke-width="21" />
@@ -108,21 +102,18 @@ function clampScale(value: number) {
               </g>
             </g>
             <text x="-240" y="149">0</text>
-            <text x="240" y="149">100</text>
+            <text x="234" y="149">{{ FAN_MAX_RPM }}</text>
           </g>
         </svg>
       </div>
 
       <template v-for="sensor in sensors" :key="sensor.name">
-        <div class="temperature" :class="sensor.name">
-          <span>{{ sensor.name }} 温度</span>
-          <strong :class="sensor.level">
-            {{ sensor.temp === null ? '—' : Math.round(sensor.temp) }}<small>°C</small>
-          </strong>
-          <span v-if="sensor.temp === null" class="warning">无数据</span>
-          <span v-else-if="sensor.stale" class="warning">读数过期</span>
-          <span v-else-if="sensor.level === 'critical'" class="warning">温度过高</span>
-          <span v-else-if="sensor.level === 'hot'" class="warning">高温</span>
+        <div class="rpm" :class="sensor.name">
+          <span>{{ sensor.name }} 风扇</span>
+          <strong>{{ sensor.rpm ?? '—' }}</strong>
+          <small>RPM</small>
+          <span v-if="sensor.rpm === null" class="warning">无数据</span>
+          <span v-else-if="info.fanSpeed.state === 'stale'" class="warning">读数过期</span>
         </div>
         <div class="load" :class="sensor.name">
           <span>{{ sensor.name }} 负载{{ sensor.loadStale ? ' · 过期' : '' }}</span>
@@ -134,15 +125,15 @@ function clampScale(value: number) {
       </template>
 
       <div class="telemetry">
-        <div title="CPU 和 GPU 风扇中较高的转速">
-          <span>风扇转速 <em v-if="info.fanSpeed.state === 'stale'">过期</em></span>
-          <strong>{{ fanRpm ?? '—' }}<small>RPM</small></strong>
-        </div>
-        <div title="根据 CPU 和 GPU 负载估算，非传感器实测">
-          <span
-            >封装功耗 <em>{{ sensors.some((s) => s.loadStale) ? '估算·过期' : '估算' }}</em></span
-          >
-          <strong>{{ packagePower ?? '—' }}<small>W</small></strong>
+        <div v-for="sensor in sensors" :key="sensor.name" class="temperature" :class="sensor.name">
+          <span>{{ sensor.name }} 温度</span>
+          <em v-if="sensor.temp === null">无数据</em>
+          <em v-else-if="sensor.stale">读数过期</em>
+          <em v-else-if="sensor.level === 'critical'">温度过高</em>
+          <em v-else-if="sensor.level === 'hot'">高温</em>
+          <strong :class="sensor.level">
+            {{ sensor.temp === null ? '—' : Math.round(sensor.temp) }}<small>°C</small>
+          </strong>
         </div>
       </div>
     </div>
@@ -160,44 +151,14 @@ function clampScale(value: number) {
   aspect-ratio: 4 / 1;
   border-radius: 1.45cqw;
   color: #fffaf0;
-  background:
-    repeating-linear-gradient(135deg, #ffffff03 0 1px, transparent 1px 3px),
-    linear-gradient(115deg, #424448, #282a2e 30%, #303236 75%, #414348);
+  background: var(--instrument-surface);
   border: 1px solid #15161a;
-  box-shadow:
-    inset 0 0 0 2px #939598,
-    inset 0 0 0 4px #393a3c,
-    inset 0 0 0 5px #646569;
+  box-shadow: var(--instrument-edge);
   font-size: 1.44cqw;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
   text-shadow: 0 1px 2px #16171a;
-}
-
-.screw {
-  position: absolute;
-  width: 1.28cqw;
-  height: 1.28cqw;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle, #17181b 0 35%, #434448 37% 48%, transparent 51%),
-    linear-gradient(135deg, #ececee, #535458 46%, #aaa);
-  box-shadow:
-    0 0 0 1px #18191a,
-    0 2px 2px #131416;
-  &:nth-child(odd) {
-    left: 0.96%;
-  }
-  &:nth-child(even) {
-    right: 0.96%;
-  }
-  &:nth-child(-n + 2) {
-    top: 4%;
-  }
-  &:nth-child(n + 3) {
-    bottom: 4%;
-  }
 }
 
 .CPU {
@@ -245,9 +206,9 @@ strong {
   line-height: 1.06;
 }
 
-.temperature {
+.rpm {
   position: absolute;
-  top: 29%;
+  top: 27%;
   width: 18.5%;
   text-align: center;
   font-size: 1.85cqw;
@@ -255,21 +216,27 @@ strong {
     right: 0;
   }
   strong {
-    font-size: 6.25cqw;
+    margin-block: 0.36cqw 0.12cqw;
+    font-size: 4.9cqw;
   }
   small {
-    font-size: 0.55em;
-    vertical-align: 0.36em;
+    font-size: 1.34cqw;
+    letter-spacing: 0.055em;
   }
-  .hot,
   .warning {
+    margin-left: 0.55cqw;
+    font-size: 1.06cqw;
+    color: #ffb674;
+  }
+}
+
+.temperature {
+  .hot,
+  em {
     color: #ffb674;
   }
   .critical {
     color: #ff8d82;
-  }
-  .warning {
-    font-size: 1.05cqw;
   }
 }
 
@@ -329,14 +296,15 @@ strong {
     border-left: 1px solid #8b8c91;
   }
   em {
-    font-size: 0.86em;
+    margin-left: 0.3em;
+    font-size: 0.83em;
     font-style: normal;
     border: 1px solid #999;
     padding: 0 0.3em;
     border-radius: 4px;
   }
   strong {
-    font-size: 2.87cqw;
+    font-size: 2.95cqw;
   }
   small {
     margin-left: 0.25em;

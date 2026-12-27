@@ -11,8 +11,11 @@ namespace JiaoLongControl.Server.Core.Controllers
     {
         public CommandResult Get()
         {
-            var res =  MethodServices.GetValue<byte>(MethodName.Ambientlight) == (byte)ResultState.ON;
-            return new CommandResult(res, res ? "LOGO灯打开状态" : "LOGO灯关闭状态");
+            // 关闭也是一次成功的查询。无效读数不能作为还原成功的依据。
+            var state = (ResultState)MethodServices.GetValue<byte>(MethodName.Ambientlight);
+            if (state is not (ResultState.ON or ResultState.OFF))
+                return new CommandResult(false, "未能读取顶盖 Logo 灯状态");
+            return new CommandResult(true, "读取成功", (byte)state);
         }
 
         public CommandResult Set(ResultState state)

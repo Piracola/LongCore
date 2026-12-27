@@ -14,7 +14,7 @@ import { PollingChannel, freshLoading, okReading, type Reading } from '@/utils/r
  * 系统信息 store —— 四态读数版（v4 §7，Implemented 2026-09-17）。
  *
  * 旧版把单项失败转成 0 / '0'（原 :90-110 一排 `: 0`），直接违反第一性原则 1；
- * 唯一没被污染的 `if (fSpeed.Success)` 写法（原 :112）在此推广为全部 16 个通道。
+ * 所有通道都要先检查读取结果再取值。
  *
  * 每通道独立四态：成功 → ok；失败/超时 → 有旧值则 stale（带最后成功时刻），
  * 从未成功则 error。读取失败绝不落 0，渲染层对 null 显示「—」并标注过期。
@@ -31,7 +31,6 @@ export interface GpuDynamic {
   MemoryUtilization: number
   CoreClock: number
   MemoryClock: number
-  FanSpeed: number
   GpuTemperature: number
 }
 
@@ -114,7 +113,8 @@ export const useSystemInfoStore = defineStore('systemInfo', {
     gpuMemoryUtilization: (s) => s.gpuDynamic.value?.MemoryUtilization ?? null,
     gpuCoreClock: (s) => s.gpuDynamic.value?.CoreClock ?? null,
     gpuMemoryClock: (s) => s.gpuDynamic.value?.MemoryClock ?? null,
-    gpuFanSpeed: (s) => s.gpuDynamic.value?.FanSpeed ?? null,
+    // 显卡驱动可能返回占空比。全站 RPM 均使用同一组风扇转速读数。
+    gpuFanSpeed: (s) => s.fanSpeed.value?.GPUFanSpeed ?? null,
     gpuTemp: (s) => s.gpuDynamic.value?.GpuTemperature ?? null,
   },
 
@@ -139,7 +139,6 @@ export const useSystemInfoStore = defineStore('systemInfo', {
         NvidiaGpu.GetGpuMemoryUtilization(),
         NvidiaGpu.GetGpuCoreClock(),
         NvidiaGpu.GetGpuMemoryClock(),
-        NvidiaGpu.GetGpuFanSpeed(),
         NvidiaGpu.GetGpuTemperature(),
       ])
       const [
@@ -157,7 +156,6 @@ export const useSystemInfoStore = defineStore('systemInfo', {
         memUtil,
         coreClk,
         memClk,
-        gpuFan,
         gpuT,
       ] = results
 
@@ -182,8 +180,8 @@ export const useSystemInfoStore = defineStore('systemInfo', {
         BusWidth: String(parts[4]),
       }))
 
-      // GPU 动态通道聚合；util/memUtil 为 0–100 整数，时钟/转速为数值
-      const dynSettled = [util, memUtil, coreClk, memClk, gpuFan, gpuT] as Array<
+      // GPU 动态通道聚合。风扇有独立读数，失败时不影响温度和频率。
+      const dynSettled = [util, memUtil, coreClk, memClk, gpuT] as Array<
         PromiseSettledResult<CommandResult<number>>
       >
       this.gpuDynamic = this.aggregateReading(this.gpuDynamic, dynSettled, (parts) => ({
@@ -191,8 +189,7 @@ export const useSystemInfoStore = defineStore('systemInfo', {
         MemoryUtilization: Number(parts[1]),
         CoreClock: Number(parts[2]),
         MemoryClock: Number(parts[3]),
-        FanSpeed: Number(parts[4]),
-        GpuTemperature: Number(parts[5]),
+        GpuTemperature: Number(parts[4]),
       }))
 
       return results.some((r) => r.status === 'fulfilled' && r.value.Success)

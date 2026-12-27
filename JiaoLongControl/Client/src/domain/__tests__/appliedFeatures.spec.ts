@@ -139,7 +139,7 @@ describe('判定函数：同一份注册表喂不同假状态必须给出不同�
     const verdict = judgeFeature(fanCurve, configOn(true), readOk(false))
     expect(verdict.status).toBe('mismatch')
     expect(verdict.mismatch).toBe(true)
-    expect(verdict.statusLabel).toContain('硬件没写进去')
+    expect(verdict.statusLabel).toBe('设置与实测不一致')
   })
 
   it('配置开 + 回读失败 → 读取失败，且不得回退成 true/false', () => {
@@ -187,7 +187,7 @@ describe('判定函数：同一份注册表喂不同假状态必须给出不同�
     expect(powerLimit.writePath).toBeNull()
     const verdict = judgeFeature(powerLimit, configOn(140), readOk({ CurrentWatts: 140 }))
     expect(verdict.status).toBe('no-write-path')
-    expect(verdict.statusLabel).toBe('无下发路径')
+    expect(verdict.statusLabel).toBe('外部管理')
   })
 
   it('配置字段读不到 ≠ 未启用', () => {
@@ -328,7 +328,7 @@ describe('「全部还原」的覆盖范围（审查 FIX-1：既不许漏正生�
       'keyboard.logo-light': readOk(1),
     }
     const scope = removalScope(APPLIED_FEATURES, intents, observed)
-    expect(scope.covered).toEqual(['应用内风扇曲线接管', 'Logo 灯'])
+    expect(scope.covered).toEqual(['应用内曲线', '顶盖 Logo 灯'])
     expect(scope.notWrittenByUs).toEqual(expect.arrayContaining(['核心频率偏移', '核心电压提升']))
     expect(scope.noRemovalPath.length).toBeGreaterThan(20) // 29 项不可回读等
     // 四类 + 覆盖 = 注册表全部项，没有"算漏"

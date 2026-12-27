@@ -11,6 +11,12 @@
   --bg-raised: #3a3d42;
   --bg-inset: #222427;
   --title-height: 42px;
+  --instrument-surface:
+    repeating-linear-gradient(135deg, #ffffff03 0 1px, transparent 1px 3px),
+    linear-gradient(115deg, #424448, #282a2e 30%, #303236 75%, #414348);
+  --instrument-edge: inset 0 0 0 2px #939598, inset 0 0 0 4px #393a3c, inset 0 0 0 5px #646569;
+  --panel-gap: 16px;
+  --panel-padding: 20px;
 
   /* ── 墨色 ── */
   --ink: #f5f6f8;
@@ -143,7 +149,7 @@
 
   --temp-cool: #2563eb;
   --temp-warm: #0891b2;
-  --temp-hot: #ea580c;
+  --temp-hot: #b54708;
   --temp-critical: #dc2626;
   --temp-cool-bg: rgba(37, 99, 235, 0.1);
   --temp-warm-bg: rgba(8, 145, 178, 0.1);
@@ -172,7 +178,7 @@
   --color-scroll-thumb: rgba(13, 14, 21, 0.15);
   --color-shadow-card: rgba(31, 38, 60, 0.08);
   --color-shadow-pop: rgba(31, 38, 60, 0.18);
-  --color-accent-green: #059669;
+  --color-accent-green: #047857;
 }
 
 /* ============================================================
@@ -339,4 +345,29 @@ body {
 /* 读数瞬时: 温度/转速/频率等数值禁 transition */
 .readout-instant {
   transition: none !important;
+}
+
+:is(.hardware-header, .plate) > .screw {
+  position: absolute;
+  width: clamp(11px, 1.05vw, 16px);
+  height: clamp(11px, 1.05vw, 16px);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, #17181b 0 35%, #434448 37% 48%, transparent 51%),
+    linear-gradient(135deg, #ececee, #535458 46%, #aaa);
+  box-shadow:
+    0 0 0 1px #18191a,
+    0 2px 2px #131416;
+  &:nth-child(odd) {
+    left: 0.96%;
+  }
+  &:nth-child(even) {
+    right: 0.96%;
+  }
+  &:nth-child(-n + 2) {
+    top: 10px;
+  }
+  &:nth-child(n + 3) {
+    bottom: 10px;
+  }
 }

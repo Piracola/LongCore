@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Message } from '@arco-design/web-vue'
+import { useConfigStore } from '@/stores/config'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { defineComponent, h } from 'vue'
@@ -639,6 +641,68 @@ describe('噪音封顶参数下发', () => {
 })
 
 describe('曲线页「恢复默认」', () => {
+  it('切页补存失败时，恢复共享配置中的原曲线并显示全局提示', async () => {
+    const wrapper = await mountEditor()
+    const config = useConfigStore()
+    const previous = config.config!.Fan.CpuFanCurve
+    const error = vi.spyOn(Message, 'error')
+    failOn = (ns, method) => ns === 'ConfigCtrl' && method === 'SetConfig'
+    try {
+      editor.cpuPoints.value[0]!.speed += 100
+      await flushPromises()
+      wrapper.unmount()
+      await flushPromises()
+      expect(config.config!.Fan.CpuFanCurve).toBe(previous)
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('风扇曲线未保存'))
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('键盘编辑节点时拒绝空转速与重叠温度，不保存无效节点', async () => {
+    const wrapper = await mountEditor()
+    editor.selectedIndex.value = 0
+    editor.openEditModal()
+    const { temp, speed } = editor.editForm
+    editor.editForm.speed = Number.NaN
+    expect(editor.onEditConfirm()).toBe(false)
+    editor.editForm.speed = speed
+    editor.editForm.temp = editor.cpuPoints.value[1]!.temp
+    expect(editor.onEditConfirm()).toBe(false)
+    expect(editor.showEdit.value).toBe(true)
+    expect(editor.cpuPoints.value[0]).toEqual({ temp, speed })
+    wrapper.unmount()
+    await flushPromises()
+    expect(savedConfigs).toHaveLength(0)
+  })
+
+  it('旧配置的低温节点在坐标轴内，打开不写盘，编辑后立即切页仍保存一次', async () => {
+    CONFIG.Fan.CpuFanCurve = [
+      { temp: 40, speed: 1800 },
+      { temp: 80, speed: 4000 },
+    ]
+    const wrapper = await mountEditor()
+    try {
+      expect(editor.currentTempRange.value[0]).toBe(40)
+      expect(editor.saveState.value).toBe('idle')
+      editor.cpuPoints.value[0]!.speed = 1900
+      await flushPromises()
+      expect(editor.saveState.value).toBe('saving')
+      expect(savedConfigs).toHaveLength(0)
+    } finally {
+      wrapper.unmount()
+      CONFIG.Fan.CpuFanCurve = []
+    }
+    await flushPromises()
+    expect(savedConfigs).toHaveLength(1)
+    expect(savedConfigs[0]!.Fan).toMatchObject({
+      CpuFanCurve: [
+        { temp: 40, speed: 1900 },
+        { temp: 80, speed: 4000 },
+      ],
+    })
+  })
+
   it('复位 CPU/GPU 两条曲线并经既有存盘路径保存，Fan.Enabled 不被触碰', async () => {
     // 交还 EC 之后 Fan.Enabled 已是 false —— 恢复默认绝不能顺手改它：
     // AGENTS.md 风扇控制边界（关掉会停曲线服务交还 EC，那不是本按钮的职责）。

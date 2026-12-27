@@ -18,9 +18,9 @@ const levels: Array<{ value: LogLevelName; label: string; hint: string }> = [
   {
     value: 'INFO',
     label: '常规',
-    hint: '推荐。记录温度调节、保护动作和所有错误',
+    hint: '记录温度调节、保护动作和所有错误',
   },
-  { value: 'WARN', label: '精简', hint: '只记录警告和错误，日志文件最小' },
+  { value: 'WARN', label: '精简', hint: '只记录警告和错误' },
   { value: 'ERROR', label: '仅错误', hint: '只记录错误' },
   { value: 'OFF', label: '不记录', hint: '不写日志文件' },
 ]
@@ -43,13 +43,14 @@ function toggleCommandDebug() {
 </script>
 
 <template>
-  <setting-card-component title="日志记录级别" :description="currentHint + '。修改后立即生效。'">
+  <setting-card-component title="日志记录级别" :description="currentHint + '。'">
     <template #extra>
       <div class="seg-group">
         <button
           v-for="opt in levels"
           :key="opt.value"
-          class="seg-opt px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+          class="seg-opt"
+          :aria-pressed="currentLevel === opt.value"
           :class="currentLevel === opt.value ? 'seg-selected' : 'text-muted hover:text-ink'"
           @click="pickLevel(opt.value)"
         >
@@ -60,35 +61,15 @@ function toggleCommandDebug() {
   </setting-card-component>
 
   <setting-card-component
-    title="记录读取明细"
-    description="把每一次硬件数据读取都写进日志。这类内容占了日志的绝大部分，正常情况下建议关闭；只有遇到读数异常、需要交给开发者排查时才打开。"
+    title="记录硬件读数"
+    description="仅在日志级别为「详细」时生效。逐次记录会显著增大日志，排查完请关闭。"
   >
     <template #extra>
-      <a-switch :model-value="commandDebug" @change="toggleCommandDebug"></a-switch>
+      <a-switch
+        aria-label="记录硬件读数"
+        :model-value="commandDebug"
+        @change="toggleCommandDebug"
+      ></a-switch>
     </template>
   </setting-card-component>
 </template>
-
-<style scoped lang="scss">
-/* 与主题设置的分段胶囊保持一致: 底色/字色 + 按压缩放, 无辉光。 */
-.seg-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--radius-md);
-  background: var(--color-overlay);
-  border: 1px solid var(--hair-strong);
-}
-
-.seg-opt {
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.seg-opt:active {
-  transform: scale(0.97);
-}
-</style>

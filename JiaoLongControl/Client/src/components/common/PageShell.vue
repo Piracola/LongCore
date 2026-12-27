@@ -8,7 +8,7 @@ defineProps<{
 </script>
 
 <template>
-  <div class="page-shell h-full overflow-y-auto no-scrollbar">
+  <div class="page-shell h-full overflow-y-auto">
     <div class="page-inner">
       <header class="page-head" :class="{ 'sr-only': hideTitle }">
         <h1>{{ title }}</h1>
@@ -31,7 +31,7 @@ defineProps<{
   padding: 20px 20px 28px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--panel-gap);
   min-height: 100%;
 }
 
@@ -49,9 +49,5 @@ defineProps<{
     font-size: 13px;
     color: var(--muted);
   }
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
 }
 </style>

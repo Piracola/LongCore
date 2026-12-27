@@ -27,14 +27,14 @@ export type FeatureConclusion = 'keep' | 'review' | 'cut'
 export type FeatureGroup = 'cpu' | 'smu' | 'gpu' | 'fan' | 'lighting' | 'system'
 
 export const FEATURE_GROUP_LABELS: Record<FeatureGroup, string> = {
-  cpu: 'CPU 功耗覆盖',
-  smu: 'Ryzen SMU / PawnIO',
-  gpu: 'GPU / NVAPI',
-  fan: '风扇 / EC',
+  cpu: 'CPU',
+  smu: 'SMU',
+  gpu: 'GPU',
+  fan: '风扇',
   // 2026-10-06：键盘颜色/亮度/灯效/渐变整个功能已删，原「键盘与灯效」组只剩 Logo 灯。
   // 组名改成它实际装的东西 —— 叫「键盘与灯效」而列表里一行键盘都没有才是撒谎。
-  lighting: 'Logo 灯 / 环境光',
-  system: '系统与开机行为',
+  lighting: '灯光',
+  system: '系统',
 }
 
 /** 「意图生效」判据（配置侧） */
@@ -141,7 +141,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   // ---------------------------------------------------------------- CPU 功耗覆盖
   {
     id: 'cpu.custom-override',
-    name: '自定义功耗覆盖（命令 23 子状态）',
+    name: '自定义功耗',
     group: 'cpu',
     intentPath: null,
     readback: { method: 'CPU.GetCustomMode', kind: 'direct' },
@@ -156,7 +156,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         // 封顶开着时那等于「墙上限没了、配置与卡片还写着生效中」。
         kind: 'store',
         action: 'mode.followFirmware',
-        label: '关闭自定义功耗覆盖（封顶开着时先撤回封顶，再关命令 23）',
+        label: '关闭噪音封顶，恢复固件功耗控制',
       },
     ],
     removalConfirm: 'readback',
@@ -200,7 +200,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'cpu.temp-wall',
-    name: 'CPU 温度墙',
+    name: 'CPU 温度上限',
     group: 'cpu',
     intentPath: 'Cpu.Custom.CpuTempWall',
     readback: null,
@@ -216,7 +216,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'cpu.max-frequency',
-    name: '最大频率上限',
+    name: '最大频率',
     group: 'cpu',
     intentPath: 'Cpu.Custom.CpuMaxFrequency',
     readback: { method: 'Power.GetCPUMaxFrequency', pick: 'ac', kind: 'direct' },
@@ -230,7 +230,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'Power.ResetCPUMaxFrequency',
         args: [],
-        label: '移除最大频率限制（powercfg 交还默认）',
+        label: '恢复 Windows 默认频率上限',
       },
     ],
     removalConfirm: 'readback',
@@ -240,7 +240,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'cpu.turbo',
-    name: '关闭睿频（Turbo 限制）',
+    name: '睿频限制',
     group: 'cpu',
     intentPath: 'Cpu.Custom.CpuTurbo',
     readback: { method: 'Power.GetTurboEnabled', pick: 'ac', kind: 'direct' },
@@ -257,7 +257,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'Power.EnableTurbo',
         args: [],
-        label: '恢复睿频（Windows 电源管理默认启用）',
+        label: '重新开启睿频',
       },
     ],
     removalConfirm: 'readback',
@@ -268,7 +268,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'cpu.boot-apply',
-    name: '开机自动应用 CPU 参数',
+    name: '启动时应用 CPU 参数',
     group: 'cpu',
     intentPath: 'App.BootAdvancedCPUSystem',
     readback: null,
@@ -496,7 +496,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'smu.curve-optimizer-all',
-    name: '全核曲线偏移（Curve Optimizer All）',
+    name: '全核曲线偏移（CO）',
     group: 'smu',
     intentPath: 'Smu.CurveOptimizerAll',
     readback: null,
@@ -513,7 +513,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'smu.per-core-curve',
-    name: '逐核曲线偏移（CO per core）',
+    name: '逐核曲线偏移（CO）',
     group: 'smu',
     intentPath: 'Smu.PerCoreCurve',
     readback: null,
@@ -580,7 +580,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'smu.temp-limit-mp1',
-    name: '温度墙限制 (MP1)',
+    name: '温度上限（MP1）',
     group: 'smu',
     intentPath: 'Smu.TempLimitMp1',
     readback: null,
@@ -597,7 +597,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'smu.temp-limit-rsmu',
-    name: '温度墙限制 (RSMU)',
+    name: '温度上限（RSMU）',
     group: 'smu',
     intentPath: 'Smu.TempLimitRsmu',
     readback: null,
@@ -663,7 +663,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'NvidiaGpu.ResetClockOffsets',
         args: [],
-        label: '把核心/显存偏移交还驱动默认（ResetClockOffsets）',
+        label: '同时恢复核心和显存的默认频率偏移',
       },
     ],
     removalConfirm: 'readback',
@@ -688,7 +688,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'NvidiaGpu.ResetClockOffsets',
         args: [],
-        label: '把核心/显存偏移交还驱动默认（ResetClockOffsets）',
+        label: '同时恢复核心和显存的默认频率偏移',
       },
     ],
     removalConfirm: 'readback',
@@ -712,7 +712,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'NvidiaGpu.SetVoltageBoostPercent',
         args: [0],
-        label: '把电压提升归零',
+        label: '将电压提升重置为 0',
       },
     ],
     removalConfirm: 'readback',
@@ -740,7 +740,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'gpu.direct-mode',
-    name: '独显直连输出模式',
+    name: '独显直连',
     group: 'gpu',
     intentPath: null,
     readback: { method: 'GPU.Get', kind: 'direct' },
@@ -759,7 +759,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   // ---------------------------------------------------------------- 风扇 / EC
   {
     id: 'fan.curve',
-    name: '应用内风扇曲线接管',
+    name: '应用内曲线',
     group: 'fan',
     intentPath: 'Fan.Enabled',
     readback: { method: 'AutoFanControl.IsRunning', kind: 'direct' },
@@ -789,13 +789,13 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'Fan.RemoveFanSpeed',
         args: [],
-        label: '移除转速设置（撤掉手动掩码，EC 温控重新生效）',
+        label: '解除手动转速限制，恢复 EC 温控',
       },
       {
         kind: 'config',
         path: 'Fan.Enabled',
         value: false,
-        label: '关闭「开机自动拉起曲线」意图并保存配置',
+        label: '关闭曲线自动启动并保存',
       },
     ],
     removalConfirm: 'readback',
@@ -831,7 +831,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   // 有 Get/Set 成对接口（bridge.ts 的 LogoLight 包装对象），与键盘 RGB 无关，故保留。
   {
     id: 'keyboard.logo-light',
-    name: 'Logo 灯',
+    name: '顶盖 Logo 灯',
     group: 'lighting',
     intentPath: null,
     readback: { method: 'LogoLight.Get', kind: 'direct' },
@@ -844,7 +844,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
         kind: 'bridge',
         method: 'LogoLight.Set',
         args: [0],
-        label: '关闭 Logo 灯（ResultState.OFF）',
+        label: '关闭顶盖 Logo 灯',
       },
     ],
     removalConfirm: 'readback',
@@ -855,7 +855,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   // ---------------------------------------------------------------- 系统与开机行为
   {
     id: 'system.performance-mode',
-    name: '性能档位（命令 8）',
+    name: '性能模式',
     group: 'system',
     intentPath: null,
     readback: { method: 'PerformanceMode.Get', kind: 'direct' },
@@ -872,7 +872,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'system.autostart',
-    name: '开机自启（Windows 计划任务）',
+    name: '开机自启',
     group: 'system',
     intentPath: null,
     readback: { method: 'Boot.IsEnabled', kind: 'direct' },
@@ -880,7 +880,9 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
     reversibility: 'a',
     intentRule: { kind: 'present' },
     observedRule: { kind: 'truthy' },
-    removal: [{ kind: 'bridge', method: 'Boot.Disable', args: [], label: '删除开机自启计划任务' }],
+    removal: [
+      { kind: 'bridge', method: 'Boot.Disable', args: [], label: '关闭 LongCore 开机自启' },
+    ],
     removalConfirm: 'readback',
     writePath: 'src/pages/Settings/components/BootAutoStart.vue:29-44',
     conclusion: 'keep',
@@ -888,7 +890,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'system.boot-fan',
-    name: '开机自动拉起风扇曲线',
+    name: '启动时应用风扇曲线',
     group: 'system',
     intentPath: 'App.BootAdvancedFanControlSystem',
     readback: null,
@@ -906,7 +908,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'system.boot-gpu',
-    name: '开机自动应用 GPU 参数',
+    name: '启动时应用 GPU 参数',
     group: 'system',
     intentPath: 'App.BootAdvancedGPUSystem',
     readback: null,
@@ -923,7 +925,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'system.boot-smu-co',
-    name: '开机自动应用全核降压',
+    name: '启动时应用全核曲线偏移',
     group: 'system',
     intentPath: 'App.BootSetRyzenSumCurveOptimizerAll',
     readback: null,
@@ -958,7 +960,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'system.hotkey',
-    name: 'Fn 性能模式热键接管',
+    name: 'Fn 切档联动',
     group: 'system',
     intentPath: 'App.HotkeyEnabled',
     readback: null,
@@ -975,7 +977,7 @@ export const APPLIED_FEATURES: readonly AppliedFeature[] = [
   },
   {
     id: 'system.watchdog',
-    name: '过温看门狗',
+    name: '过温保护',
     group: 'system',
     intentPath: 'Safety.ThermalWatchdogEnabled',
     readback: null,
@@ -1017,14 +1019,14 @@ export type FeatureStatus =
 
 export const FEATURE_STATUS_LABELS: Record<FeatureStatus, string> = {
   match: '已生效',
-  mismatch: '配置开着·硬件没写进去',
-  'hardware-only': '硬件仍在生效',
+  mismatch: '设置与实测不一致',
+  'hardware-only': '硬件仍启用',
   inactive: '未启用',
   'observed-only': '仅实测',
-  'intent-missing': '配置字段读不到',
-  unreadable: '不可回读',
+  'intent-missing': '缺少设置值',
+  unreadable: '无法读取',
   'read-failed': '读取失败',
-  'no-write-path': '无下发路径',
+  'no-write-path': '外部管理',
 }
 
 export const CONCLUSION_LABELS: Record<FeatureConclusion, string> = {

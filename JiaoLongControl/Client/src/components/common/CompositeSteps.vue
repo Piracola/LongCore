@@ -20,14 +20,14 @@ const STATUS_LABEL: Record<OperationStep['status'], string> = {
       <li v-for="(s, i) in steps" :key="`${i}-${s.label}`" :class="s.status">
         <span class="lbl">{{ s.label }}</span>
         <span class="st">
-          {{ STATUS_LABEL[s.status] }}
           <template v-if="s.status === 'success' && s.verify.verifiable === false">
-            · 仅命令确认
+            已执行，未单独验证
           </template>
+          <template v-else>{{ STATUS_LABEL[s.status] }}</template>
         </span>
       </li>
     </ul>
-    <p v-if="partial" class="warn">部分应用：已生效项不会自动撤销，请按项核对后重试失败步骤。</p>
+    <p v-if="partial" class="warn">部分步骤未完成。已生效的设置会保留，请核对后重试失败的步骤。</p>
     <p v-else-if="message" class="msg">{{ message }}</p>
   </div>
 </template>
@@ -49,7 +49,7 @@ li {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  font-size: 11px;
+  font-size: 13px;
   padding: 3px 0;
   color: var(--muted);
 
@@ -74,7 +74,7 @@ li {
 .warn,
 .msg {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.45;
 }
 

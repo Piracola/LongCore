@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import CpuDie from '@/components/common/CpuDie.vue'
+import { Cpu, SlidersHorizontal, Gauge } from '@lucide/vue'
+import HardwareHeader from '@/components/common/HardwareHeader.vue'
+import cpuImage from '@/assets/cpu-module.webp'
 import PageShell from '@/components/common/PageShell.vue'
 import ApplyBar from '@/components/common/ApplyBar.vue'
 import InfoHint from '@/components/common/InfoHint.vue'
@@ -110,14 +112,12 @@ const applyPhase = computed(() => {
 const applyStatus = computed(() => {
   // 从未成功应用过：不能声称「已存盘/已应用」，那是把未知说成事实
   const neverApplied = appliedSnapshot.value === null
-  if (applyPhase.value === 'pending') return `待应用 ${pendingCount.value} 项 · 尚未写入硬件`
-  if (applyPhase.value === 'running') return '正在按顺序下发…'
-  if (applyPhase.value === 'partial') return '部分应用 · 已生效项不会自动撤销'
+  if (applyPhase.value === 'pending') return `${pendingCount.value} 项待应用`
+  if (applyPhase.value === 'running') return '正在应用 CPU 设置…'
+  if (applyPhase.value === 'partial') return '部分设置未应用，已应用的设置会保留'
   if (applyPhase.value === 'failed') return composite.state.value.message || '应用失败'
   if (applyPhase.value === 'success') return composite.state.value.message || '已应用'
-  return neverApplied
-    ? '尚未应用 · 改值后点「应用」才会写入硬件'
-    : '配置已存盘 · 硬件值需独立读取确认'
+  return neverApplied ? '设置自动保存，应用后切换为自定义功耗' : '设置已保存，生效未确认'
 })
 
 // 改参数即存盘（只落 config.yaml，不碰硬件）：避免"调完滑条没点应用，重启就没了"。
@@ -144,7 +144,7 @@ watch(
 async function handleApplyAll() {
   // 缺 HarmonyOS 配置时不静默 return —— 用户点了应用必须有反馈
   if (!CPUData.value?.Custom) {
-    Message.error('未读到 CPU 功耗参数（Cpu.Custom），无法应用')
+    Message.error('未读到 CPU 参数，请重新打开 CPU 设置')
     return
   }
   const p = activeProfile.value
@@ -159,12 +159,12 @@ async function handleApplyAll() {
     const { ok, failed, skipped } = composite.summary.value
     if (event.partialApplied) {
       Message.warning(
-        `部分应用：${ok} 项已生效，第 ${event.steps.findIndex((s) => s.status === 'failed') + 1} 项「${event.steps.find((s) => s.status === 'failed')?.label}」失败，其余未执行。已生效项不会自动撤销。`,
+        `${ok} 项命令已接受，第 ${event.steps.findIndex((s) => s.status === 'failed') + 1} 项「${event.steps.find((s) => s.status === 'failed')?.label}」失败，其余未执行。已应用的设置会保留。`,
       )
     } else if (failed) {
       Message.error(composite.state.value.message || '应用失败')
     } else {
-      Message.success(`设置应用成功（${ok} 项${skipped > 0 ? `，跳过 ${skipped} 项` : ''}）`)
+      Message.success(`已完成 ${ok} 项操作${skipped > 0 ? `，跳过 ${skipped} 项` : ''}`)
       appliedSnapshot.value = profileSignature(p, coValue)
     }
 
@@ -205,7 +205,7 @@ async function handleReset() {
   Object.assign(CPUData.value.Custom, CPU_CUSTOM_DEFAULTS)
   const saveRes = await configStore.saveConfig()
   if (saveRes?.Success) {
-    Message.info('功耗参数已恢复为出厂默认')
+    Message.info('CPU 默认参数已保存，曲线偏移保持不变')
   } else {
     Message.error(saveRes?.Message || '重置值保存失败')
   }
@@ -213,497 +213,214 @@ async function handleReset() {
 </script>
 
 <template>
-  <PageShell
-    v-if="CPUData?.Custom"
-    title="CPU 设置"
-    subtitle="编辑自定义功耗参数；配置自动保存，只有点击应用后才会下发到硬件。"
-  >
-    <div class="w-full flex flex-col gap-6">
-      <div class="policy-banner" :class="modeStore.customOverride ? 'is-overlay' : 'is-firmware'">
-        <div class="policy-rows">
-          <div>
-            <span class="k">平台档位</span>
-            <span class="v">{{ modeStore.firmwareLabel || '未读取' }}</span>
-          </div>
-          <div>
-            <span class="k">CPU 功耗</span>
-            <span class="v">{{
-              modeStore.customOverride ? `自定义覆盖 · ${activeProfileTitle}` : '由固件档位管理'
-            }}</span>
-          </div>
-        </div>
-        <p class="policy-hint">
-          <template v-if="modeStore.customOverride">
-            当前 SPL/SPPT/温度墙由本页参数写入（已存盘）。首页胶囊为「自定义」。要回到办公/游戏/狂飙
-            的固件功耗表，请跟随固件档位。
-          </template>
-          <template v-else>
-            办公/游戏/狂飙 使用 EC 固件自己的功耗表；本页参数改完即存盘，但要点「应用」才下发，
-            下发时会打开自定义功耗覆盖。
-          </template>
-        </p>
-        <button
-          v-if="modeStore.customOverride"
-          type="button"
-          class="policy-follow"
-          :disabled="modeStore.syncing"
-          @click="followFirmware"
-        >
-          {{ modeStore.syncing ? '切换中…' : '跟随固件档位' }}
-        </button>
-      </div>
-
-      <div class="flex flex-col lg:flex-row gap-6 items-start">
-        <!-- ==================== 左中：数值调整 ==================== -->
-        <div class="flex-1 space-y-6 min-w-0">
-          <!-- 1. 核心设置（唯一一套自定义功耗参数） -->
-          <div class="panel-card p-5 space-y-6">
-            <h2 class="section-label">核心设置</h2>
-
-            <div class="space-y-6">
-              <!-- 短时功耗限制(PL1) -->
-              <div class="space-y-2">
-                <div class="flex justify-between items-center text-xs">
-                  <span class="text-gray-300 flex items-center gap-1"
-                    >长时功耗限制(PL1)
-                    <InfoHint
-                      text="CPU 可持续运行的长时功耗上限（SPL）。日常负载稳定在这个瓦数内，超过会触发降频保护。"
-                  /></span>
-                  <span class="text-accent font-medium tnum"
-                    >{{ activeProfile.CpuLongPower }} W</span
-                  >
-                </div>
-                <a-slider
-                  v-model="activeProfile.CpuLongPower"
-                  :disabled="loading"
-                  :min="30"
-                  :max="105"
-                  class="w-full"
-                  @change="userTouched = true"
-                />
-              </div>
-
-              <!-- 长时功耗限制(PL2) -->
-              <div class="space-y-2">
-                <div class="flex justify-between items-center text-xs">
-                  <span class="text-gray-300 flex items-center gap-1"
-                    >短时功耗限制(PL2)
-                    <InfoHint
-                      text="CPU 短时间爆发功耗上限（SPPT）。跑分、突发负载先冲这个值，撞墙后回落到长时限。"
-                  /></span>
-                  <span class="text-accent font-medium tnum"
-                    >{{ activeProfile.CpuShortPower }} W</span
-                  >
-                </div>
-                <a-slider
-                  v-model="activeProfile.CpuShortPower"
-                  :disabled="loading"
-                  :min="30"
-                  :max="120"
-                  class="w-full"
-                  @change="userTouched = true"
-                />
-              </div>
-
-              <!-- 核心电压偏移 (Curve Optimizer) -->
-              <div class="space-y-2">
-                <div class="flex justify-between items-center text-xs">
-                  <span class="text-gray-300 flex items-center gap-1"
-                    >核心电压偏移 (CO)
-                    <InfoHint
-                      text="Curve Optimizer 全核电压偏移，负值为降压：温度更低、能效更高，压得过低会死机，需自己摸稳定点。"
-                  /></span>
-                  <span class="text-accent font-medium tnum">{{
-                    configStore.config?.Smu?.CurveOptimizerAll ?? 0
-                  }}</span>
-                </div>
-                <a-slider
-                  v-if="SmuData"
-                  v-model="SmuData.CurveOptimizerAll"
-                  :disabled="loading"
-                  :min="-30"
-                  :max="0"
-                  class="w-full"
-                  @change="userTouched = true"
-                />
-              </div>
-
-              <!-- CPU 温度。-->
-              <div class="space-y-2">
-                <div class="flex justify-between items-center text-xs">
-                  <span class="text-gray-300 flex items-center gap-1">
-                    CPU 温度墙
-                    <InfoHint
-                      text="触发降频前的最高核心温度。撞墙即降频；应用内看门狗在 98℃/10s 只降功耗（关睿频）压温度，不会拉高风扇转速。"
-                    />
-                    <span v-if="ceilingActive" class="text-[10px] text-gray-400">
-                      （噪音封顶接管，实际 {{ ceilingTempValue }} °C）
-                    </span>
-                  </span>
-                  <span class="text-accent font-medium tnum"
-                    >{{ activeProfile.CpuTempWall }} °C</span
-                  >
-                </div>
-                <a-slider
-                  v-model="activeProfile.CpuTempWall"
-                  :disabled="loading"
-                  :min="60"
-                  :max="100"
-                  class="w-full"
-                  @change="userTouched = true"
-                />
-              </div>
-
-              <!-- 最大睿频频。-->
-              <div class="space-y-2">
-                <div class="flex justify-between items-center text-xs">
-                  <span class="text-gray-300 flex items-center gap-1"
-                    >最大睿频
-                    <InfoHint
-                      text="CPU 最大加速频率上限。降低可减少功耗与发热，设满则由温度墙和功耗墙决定实际表现。"
-                  /></span>
-                  <span class="text-accent font-medium tnum"
-                    >{{ (activeProfile.CpuMaxFrequency / 1000).toFixed(1) }} GHz</span
-                  >
-                </div>
-                <a-slider
-                  v-model="activeProfile.CpuMaxFrequency"
-                  :disabled="loading"
-                  :min="2000"
-                  :max="5400"
-                  :step="100"
-                  class="w-full"
-                  @change="userTouched = true"
-                />
-              </div>
+  <PageShell v-if="CPUData?.Custom" title="CPU 设置" hide-title>
+    <HardwareHeader
+      :image="cpuImage"
+      :title="cpuInfo?.Name || 'CPU 设置'"
+      :detail="cpuInfo ? `${cpuInfo.Cores} 核心 · ${cpuInfo.Threads} 线程` : '正在读取处理器信息…'"
+      :metrics="[
+        {
+          label: '核心频率',
+          value: freqMhz === null ? null : (freqMhz / 1000).toFixed(2),
+          unit: 'GHz',
+          stale: systemInfoStore.cpuFreq.state === 'stale',
+        },
+        {
+          label: '电压',
+          value: voltV?.toFixed(3),
+          unit: 'V',
+          stale: systemInfoStore.cpuVolt.state === 'stale',
+        },
+        {
+          label: 'CPU 负载',
+          value: usagePct,
+          unit: '%',
+          stale: systemInfoStore.cpuUsage.state === 'stale',
+        },
+        {
+          label: 'CPU 温度',
+          value: tempC,
+          unit: '°C',
+          stale: systemInfoStore.cpuTemp.state === 'stale',
+        },
+      ]"
+    />
+    <div class="control-grid">
+      <section class="panel-card control-panel">
+        <h2 class="section-label"><SlidersHorizontal />功耗与频率</h2>
+        <div class="control-fields">
+          <!-- 短时功耗限制(PL1) -->
+          <div class="space-y-2">
+            <div class="field-label">
+              <span class="flex items-center gap-1"
+                >长时功耗上限（SPL）
+                <InfoHint text="持续高负载时，CPU 会尽量把功耗控制在这个范围内。"
+              /></span>
+              <span class="tnum">{{ activeProfile.CpuLongPower }} W</span>
             </div>
-
-            <div class="flex justify-start items-center pt-4 mt-2 border-t border-hair">
-              <button
-                class="flex items-center gap-2 text-xs text-gray-400 hover:text-ink border border-ink/10 hover:border-ink/20 bg-ink/[0.02] hover:bg-ink/[0.05] px-4 py-2 rounded-lg transition-colors pressable"
-                @click="handleReset"
-              >
-                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 7.89M9 11l3-3 3 3m-3-3v12"
-                  />
-                </svg>
-                重置
-              </button>
-            </div>
-            <ApplyBar
-              :phase="applyPhase"
-              :status-text="applyStatus"
-              :busy="loading"
-              apply-label="应用 CPU 设置"
-              @apply="handleApplyAll"
+            <a-slider
+              v-model="activeProfile.CpuLongPower"
+              aria-label="长时功耗上限"
+              :disabled="loading"
+              :min="30"
+              :max="105"
+              class="w-full"
+              @change="userTouched = true"
             />
-            <CompositeSteps
-              :steps="composite.state.value.steps"
-              :partial="composite.state.value.partialApplied"
-              :message="composite.state.value.message"
+          </div>
+
+          <!-- 长时功耗限制(PL2) -->
+          <div class="space-y-2">
+            <div class="field-label">
+              <span class="flex items-center gap-1"
+                >短时功耗上限（SPPT）
+                <InfoHint text="短时加速允许的功耗，持续运行后会回到长时上限。"
+              /></span>
+              <span class="tnum">{{ activeProfile.CpuShortPower }} W</span>
+            </div>
+            <a-slider
+              v-model="activeProfile.CpuShortPower"
+              aria-label="短时功耗上限"
+              :disabled="loading"
+              :min="30"
+              :max="120"
+              class="w-full"
+              @change="userTouched = true"
+            />
+          </div>
+
+          <!-- 核心电压偏移 (Curve Optimizer) -->
+          <div class="space-y-2">
+            <div class="field-label">
+              <span class="flex items-center gap-1"
+                >全核曲线偏移（CO） <InfoHint text="与 SMU 页共用。负值过大可能导致系统不稳定。"
+              /></span>
+              <span class="tnum">{{ configStore.config?.Smu?.CurveOptimizerAll ?? 0 }}</span>
+            </div>
+            <a-slider
+              v-if="SmuData"
+              v-model="SmuData.CurveOptimizerAll"
+              aria-label="全核曲线偏移"
+              :disabled="loading"
+              :min="-30"
+              :max="0"
+              class="w-full"
+              @change="userTouched = true"
+            />
+          </div>
+
+          <!-- CPU 温度。-->
+          <div class="space-y-2">
+            <div class="field-label">
+              <span class="flex items-center gap-1">
+                CPU 温度上限
+                <InfoHint text="达到这个温度时，CPU 会降低频率。" />
+                <span v-if="ceilingActive" class="text-sm text-gray-400">
+                  （噪音封顶设为 {{ ceilingTempValue }} °C）
+                </span>
+              </span>
+              <span class="tnum">{{ activeProfile.CpuTempWall }} °C</span>
+            </div>
+            <a-slider
+              v-model="activeProfile.CpuTempWall"
+              aria-label="CPU 温度上限"
+              :disabled="loading"
+              :min="60"
+              :max="100"
+              class="w-full"
+              @change="userTouched = true"
+            />
+          </div>
+
+          <!-- 最大频率频。-->
+          <div class="space-y-2">
+            <div class="field-label">
+              <span class="flex items-center gap-1"
+                >最大睿频 <InfoHint text="降低频率上限可以减少发热，也可能降低性能。"
+              /></span>
+              <span class="tnum">{{ (activeProfile.CpuMaxFrequency / 1000).toFixed(1) }} GHz</span>
+            </div>
+            <a-slider
+              v-model="activeProfile.CpuMaxFrequency"
+              aria-label="最大频率"
+              :disabled="loading"
+              :min="2000"
+              :max="5400"
+              :step="100"
+              class="w-full"
+              @change="userTouched = true"
             />
           </div>
         </div>
 
-        <!-- ==================== 右侧：信息与说明区，与左侧调整区顶对齐 ==================== -->
-        <div class="w-full lg:w-[360px] shrink-0 space-y-6">
-          <!-- 1. CPU 信息卡片 -->
-          <div class="panel-card p-5">
-            <h2 class="text-[13px] font-semibold text-gray-300 mb-4">CPU 信息</h2>
-            <div class="flex items-center gap-4 h-[96px]">
-              <!-- 高保。3D 芯片矢量线稿 (CpuDie) -->
-              <div
-                class="w-16 h-16 bg-ink/[0.02] border border-ink/[0.05] rounded-xl flex items-center justify-center relative"
-              >
-                <CpuDie />
-              </div>
-
-              <div class="space-y-1 text-[11px] text-gray-400">
-                <div class="text-[13px] font-bold text-ink">
-                  {{ cpuInfo?.Name || '未读取' }}
-                </div>
-                <div>
-                  {{
-                    cpuInfo ? `${cpuInfo.Cores} 核心 / ${cpuInfo.Threads} 线程` : '核心信息未读取'
-                  }}
-                </div>
-                <div>
-                  基础频率
-                  {{
-                    cpuInfo?.BaseFreqMhz ? `${(cpuInfo.BaseFreqMhz / 1000).toFixed(1)} GHz` : '—'
-                  }}
-                </div>
-              </div>
+        <ApplyBar
+          :phase="applyPhase"
+          :status-text="applyStatus"
+          :busy="loading"
+          apply-label="应用 CPU 设置"
+          reset-label="重置功耗参数"
+          @reset="handleReset"
+          @apply="handleApplyAll"
+        />
+        <CompositeSteps
+          :steps="composite.state.value.steps"
+          :partial="composite.state.value.partialApplied"
+          :message="composite.state.value.message"
+        />
+      </section>
+      <aside class="control-stack">
+        <section class="panel-card control-panel">
+          <h2 class="section-label"><Gauge />功耗控制</h2>
+          <dl class="data-rows">
+            <div>
+              <dt>固件档位</dt>
+              <dd>{{ modeStore.firmwareLabel || '未读取' }}</dd>
             </div>
-          </div>
-
-          <!-- 2. 实时状态卡。-->
-          <div class="panel-card p-5 space-y-4">
-            <h2 class="text-sm font-semibold text-ink">实时状态</h2>
-
-            <div class="space-y-3.5">
-              <!-- 频率 -->
-              <div class="space-y-1.5">
-                <div class="flex justify-between text-[11px]">
-                  <span class="text-gray-400">频率</span>
-                  <span class="text-ink font-mono font-medium"
-                    >{{ freqMhz !== null ? (freqMhz / 1000).toFixed(2) : '—' }} GHz</span
-                  >
-                </div>
-                <div class="h-1.5 bg-ink/[0.03] rounded-full overflow-hidden">
-                  <div
-                    class="bar-fill h-full bg-cyber-purple"
-                    :style="{
-                      transform: `scaleX(${Math.min((freqMhz || 0) / (activeProfile.CpuMaxFrequency || 5000), 1)})`,
-                    }"
-                  ></div>
-                </div>
-              </div>
-
-              <!-- 电压 -->
-              <div class="space-y-1.5">
-                <div class="flex justify-between text-[11px]">
-                  <span class="text-gray-400">电压</span>
-                  <span class="text-ink font-mono font-medium"
-                    >{{ voltV !== null ? voltV.toFixed(3) : '—' }} V</span
-                  >
-                </div>
-                <div class="h-1.5 bg-ink/[0.03] rounded-full overflow-hidden">
-                  <div
-                    class="bar-fill h-full bg-cyber-purple"
-                    :style="{ transform: `scaleX(${Math.min((voltV || 0) / 1.5, 1)})` }"
-                  ></div>
-                </div>
-              </div>
-
-              <!-- 使用。-->
-              <div class="space-y-1.5">
-                <div class="flex justify-between text-[11px]">
-                  <span class="text-muted">使用率</span>
-                  <span class="text-ink font-mono font-medium">{{
-                    usagePct !== null ? `${usagePct} %` : '—'
-                  }}</span>
-                </div>
-                <div class="h-1.5 bg-ink/[0.03] rounded-full overflow-hidden">
-                  <div
-                    class="bar-fill h-full bg-accent"
-                    :style="{ transform: `scaleX(${Math.min((usagePct || 0) / 100, 1)})` }"
-                  ></div>
-                </div>
-              </div>
-
-              <!-- 温度 -->
-              <div class="space-y-1.5">
-                <div class="flex justify-between text-[11px]">
-                  <span class="text-gray-400">温度</span>
-                  <span class="text-ink font-mono font-medium">{{
-                    tempC !== null ? `${tempC} °C` : '—'
-                  }}</span>
-                </div>
-                <div class="h-1.5 bg-ink/[0.03] rounded-full overflow-hidden">
-                  <div
-                    class="bar-fill h-full bg-cyber-purple"
-                    :style="{
-                      transform: `scaleX(${Math.min((tempC || 0) / 100, 1)})`,
-                    }"
-                  ></div>
-                </div>
-              </div>
+            <div>
+              <dt>当前策略</dt>
+              <dd>
+                {{
+                  modeStore.observedState === 'stale'
+                    ? '读数过期'
+                    : !modeStore.firmwareLabel
+                      ? '未确认'
+                      : modeStore.customOverride
+                        ? '自定义功耗'
+                        : '跟随固件档位'
+                }}
+              </dd>
             </div>
-          </div>
-
-          <!-- 3. 核心分布卡片 -->
-          <div class="panel-card p-5 space-y-3.5">
-            <div class="flex justify-between items-center">
-              <h2 class="text-[13px] font-semibold text-gray-300">核心分布</h2>
-              <!-- <button
-              class="bg-ink/[0.04] border border-ink/10 hover:bg-ink/[0.08] text-[10px] text-gray-400 hover:text-ink px-2 py-0.5 rounded transition-colors pressable"
-            >
-              详情
-            </button> -->
+          </dl>
+          <button
+            v-if="modeStore.customOverride"
+            type="button"
+            class="btn-ghost w-full mt-4"
+            :disabled="modeStore.syncing || loading"
+            @click="followFirmware"
+          >
+            跟随固件档位
+          </button>
+        </section>
+        <section class="panel-card control-panel">
+          <h2 class="section-label"><Cpu />处理器</h2>
+          <dl class="data-rows">
+            <div>
+              <dt>基础频率</dt>
+              <dd>
+                {{ cpuInfo?.BaseFreqMhz ? (cpuInfo.BaseFreqMhz / 1000).toFixed(1) + ' GHz' : '—' }}
+              </dd>
             </div>
-
-            <div class="space-y-2">
-              <p class="text-[11px] text-weak">物理核心编号（只读，非使用率）</p>
-              <div class="grid grid-cols-6 gap-1.5">
-                <div
-                  v-for="i in cpuInfo?.Cores || 0"
-                  :key="'core' + i"
-                  class="core-tile bg-inset border border-hair rounded-lg py-2 text-center"
-                  :aria-label="`物理核心 ${i - 1}`"
-                >
-                  <div class="text-[8px] text-weak leading-none">核心</div>
-                  <div class="text-xs text-ink font-bold tnum mt-0.5">
-                    {{ String(i - 1).padStart(2, '0') }}
-                  </div>
-                </div>
-              </div>
+            <div>
+              <dt>物理核心编号</dt>
+              <dd>{{ cpuInfo?.Cores ? '0 – ' + (cpuInfo.Cores - 1) : '—' }}</dd>
             </div>
-          </div>
-
-          <!-- 4. 说明卡片 -->
-          <div class="panel-card p-5 space-y-2.5">
-            <h2 class="text-[13px] font-semibold text-gray-300">说明</h2>
-            <div class="text-[11px] text-gray-500 leading-relaxed space-y-2">
-              <p>功耗限制决定了 CPU 可持续运行的最大功耗。</p>
-              <p>电压偏移可在保证稳定性的前提下降低功耗和温度。</p>
-              <p>修改设置后请点击“应用”以生效。</p>
-            </div>
-            <div
-              class="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer pt-1 flex items-center gap-0.5 font-medium transition-colors"
-            >
-              了解更多 <span>&gt;</span>
-            </div>
-          </div>
-        </div>
-      </div>
+          </dl>
+          <p class="control-note mt-4">
+            全核曲线偏移与 SMU 页共用。负值过大可能导致死机，重置功耗参数会保留该偏移。
+          </p>
+        </section>
+      </aside>
     </div>
   </PageShell>
-  <div v-else class="flex items-center justify-center h-full">
-    <a-spin dot />
-  </div>
+  <div v-else class="flex items-center justify-center h-full"><a-spin dot /></div>
 </template>
-
-<style lang="scss" scoped>
-/* 隐藏默认滚动。*/
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.policy-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel);
-}
-
-.policy-rows {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px 28px;
-}
-
-.policy-rows .k {
-  display: block;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--weak);
-  margin-bottom: 2px;
-}
-
-.policy-rows .v {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.policy-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.5;
-}
-
-.policy-follow {
-  align-self: flex-start;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hair-strong);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.policy-follow:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--color-overlay);
-}
-
-.policy-follow:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
-
-.policy-banner.is-overlay {
-  border-color: var(--accent-line);
-}
-
-/* 选中配置卡片: 冷青描边 + 微底, 文字保持 ink 可读 */
-.profile-active {
-  border-color: var(--accent) !important;
-  background: var(--accent-dim) !important;
-  box-shadow: none;
-}
-
-[data-theme='light'] .profile-active {
-  background: color-mix(in srgb, var(--accent) 8%, #ffffff) !important;
-  border-color: var(--accent) !important;
-}
-
-/* 浅色下核心分布磁贴: 统一中性 inset, 不引入第二强调色 */
-
-/* 深度重写 Arco Slider 为高透炫光紫。*/
-
-/* Arco Switch 选中。 统一冷青 */
-:deep(.arco-switch-checked) {
-  background-color: var(--accent) !important;
-}
-
-/* 重写下拉菜单为深色模式样。*/
-:deep(.select-dark .arco-select-view-single) {
-  background-color: var(--color-panel-elevated) !important;
-  border: 1px solid var(--color-line-soft) !important;
-  color: var(--color-text-main) !important;
-  border-radius: 8px !important;
-  height: 32px !important;
-}
-
-/* ===== 动效令牌驱动的局部过。(替代。transition-all duration-300) ===== */
-/* 配置档卡。 颜色/边框/底色 + 按压缩放 */
-.pf-card {
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.pf-card:active {
-  transform: scale(0.97);
-}
-
-/* 应用按钮: 只过渡底。+ 按压缩放。原。shadow-[0_0_15px_紫] 辉光, 。。AI 。定案移除 */
-.tok-apply {
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
-}
-
-.tok-apply:active {
-  transform: scale(0.97);
-}
-
-/* 四个实时。频率/电压/使用率温度):
- * 。transform:scaleX 而非 width —。width 是非合成属。 会触发布局;
- * 填充层自身不。border-radius, 圆角由父。rounded-full + overflow-hidden 裁剪,
- * 因此 scaleX 不会把圆角拉伸变形。轮询周。5s, 250ms 过渡占空比约 5%。*/
-.bar-fill {
-  transform-origin: left;
-  transition: transform var(--dur-slow) var(--ease-out);
-}
-</style>

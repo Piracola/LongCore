@@ -1,101 +1,135 @@
-# LongCore 界面设计
+---
+version: alpha
+name: LongCore
+description: 蛟龙笔记本硬件控制中心的界面与交互规范
+colors:
+  bg-app: "#26282b"
+  bg-panel: "#303236"
+  bg-raised: "#3a3d42"
+  bg-inset: "#222427"
+  ink: "#f5f6f8"
+  muted: "#c2c6cf"
+  weak: "#a7acb6"
+  accent: "#8eb2ff"
+  action-blue: "#2759df"
+  primary: "{colors.action-blue}"
+  temp-cool: "#60a5fa"
+  temp-warm: "#22d3ee"
+  temp-hot: "#fb923c"
+  temp-critical: "#f87171"
+typography:
+  ui:
+    fontFamily: Segoe UI Variable Text
+  mono:
+    fontFamily: JetBrains Mono
+  xs:
+    fontSize: 12px
+  sm:
+    fontSize: 13px
+  base:
+    fontSize: 14px
+  lg:
+    fontSize: 16px
+  xl:
+    fontSize: 18px
+  2xl:
+    fontSize: 22px
+  3xl:
+    fontSize: 28px
+rounded:
+  sm: 4px
+  md: 6px
+  lg: 8px
+  pill: 999px
+spacing:
+  panel-gap: 16px
+  panel-padding: 20px
+motion:
+  press:
+    duration: 120ms
+  fast:
+    duration: 150ms
+  base:
+    duration: 200ms
+  slow:
+    duration: 250ms
+---
 
-## 双风扇仪表
+## Overview
 
-浅色主题用纯白底，深色用中性深灰底。应用窗口、WebView 和启动遮罩的底色要一致。白色主题也保留仪表的石墨色面板，让读数在两种主题中都清晰可见。
+LongCore 用于查看蛟龙笔记本的硬件状态、调整散热和功耗。石墨色仪表和金属硬件插图标明正在操作的部件。读数、设置和操作结果分区呈现，方便用户核对参数有没有生效。
 
-标题栏保留窗口操作和最近活动。六个页面共用顶部导航，当前页面同时显示蓝色文字和下划线。性能模式按办公、游戏、狂飙排列，自定义功耗覆盖单独显示。固件回读和用户点选分开呈现，命令已接受但回读未确认时显示提醒。
+## Colors
 
-概览左侧蓝色代表 CPU，右侧橙色代表 GPU，刻度、负载条和温度曲线保持一致。高温和过期用文字提示。散热模组是静态示意图，指针随温度变化，风扇转速取两路中的较高值。估算功耗需要两路有效负载。过期温度保留上次读数并注明状态，历史曲线在缺测时断开。
+蓝色标识 CPU，橙色标识 GPU。仪表、负载条、曲线和图例共用这一对应关系。温度提示从蓝、青、橙到红，分级与滞回由 [温度工具](JiaoLongControl/Client/src/utils/temperature.ts) 统一处理。高温、过期和错误同时写明状态。
 
-修改仪表时请注意，`ThermalPanel.vue` 的 SVG 刻度与 `cooling-module.webp` 共用 2172 × 724 坐标系。替换素材后要检查两侧轴心。硬件图不包含读数和文字，也不运行循环动画。图表下方保留完整的功能明细和还原入口。
+主操作用实心蓝底和高对比文字，次操作用描边。危险操作用红色文字或描边，确认前列出具体后果。选中态同时改变文字和下划线或背景，键盘焦点独立可见。
 
-## 颜色与排版
+## Themes
 
-主题变量定义在 `JiaoLongControl/Client/src/assets/Global.scss`。启动底色还需同步 `Client/index.html` 和 `Server/Core/Utils/UiTheme.cs`。
+浅色用白底，深色用中性深灰底。石墨色仪表和页头在两种主题下都保留。跟随系统时，窗口、启动遮罩、页面、弹窗和图表同步切换。修改底色时同步检查 [主题样式](JiaoLongControl/Client/src/assets/Global.scss)、[启动页](JiaoLongControl/Client/index.html) 和 [窗口底色](JiaoLongControl/Server/Core/Utils/UiTheme.cs)。
 
-| 变量 | 深色 | 浅色 |
+| 颜色 | 深灰 | 白色 |
 |---|---|---|
-| `--bg-app` | `#26282b` | `#ffffff` |
-| `--bg-panel` | `#303236` | `#ffffff` |
-| `--bg-raised` | `#3a3d42` | `#ffffff` |
-| `--bg-inset` | `#222427` | `#f0f1f4` |
-| `--ink` | `#f5f6f8` | `#15171d` |
-| `--muted` | `#c2c6cf` | `#444954` |
-| `--weak` | `#a7acb6` | `#626977` |
-| `--accent` | `#8eb2ff` | `#133ed2` |
-| `--action-blue` | `#2759df` | `#0e3bd8` |
+| bg-app | #26282b | #ffffff |
+| bg-panel | #303236 | #ffffff |
+| bg-raised | #3a3d42 | #ffffff |
+| bg-inset | #222427 | #f0f1f4 |
+| ink | #f5f6f8 | #15171d |
+| muted | #c2c6cf | #444954 |
+| weak | #a7acb6 | #626977 |
+| accent | #8eb2ff | #133ed2 |
+| action-blue | #2759df | #0e3bd8 |
+| primary | 同 action-blue | 同 action-blue |
+| temp-cool | #60a5fa | #2563eb |
+| temp-warm | #22d3ee | #0891b2 |
+| temp-hot | #fb923c | #b54708 |
+| temp-critical | #f87171 | #dc2626 |
 
-交互控件使用主题蓝色。仪表大字使用 Segoe UI 粗体，实时读数使用等宽数字，避免数值变化时左右跳动。
+## Typography
 
-### 温度语义（保留）
+页面标题和仪表主值用粗体。实时数字用等宽数字，单位紧跟数值并降低视觉权重。用完整名称说明对象，例如「CPU 风扇」「GPU 温度」「封装功耗估算」。长硬件名允许换行，优先留足读数和操作空间。
 
-| 档 | 色 | 范围 |
-|---|---|---|
-| cool | `#60a5fa` | ≤70°C |
-| warm | `#22d3ee` | 70–80°C |
-| hot | `#fb923c` | 80–90°C |
-| critical | `#f87171` | >90°C |
+## Layout
 
-逻辑在 `utils/temperature.ts`（含滞回）。与 CSS `--temp-*` 同源。
+标题栏保留应用标识、最近活动和窗口按钮。一级页面共用顶部导航。新页面从 [PageShell](JiaoLongControl/Client/src/components/common/PageShell.vue) 开始，保留可供读屏定位的主标题。先展示读数和当前状态，再按任务组织控件，提交和反馈放在对应的控件组内。
 
-### 分割与圆角
+控制页复用 [HardwareHeader](JiaoLongControl/Client/src/components/common/HardwareHeader.vue)，左侧是对应部件的静态插图和名称，右侧是关键读数或状态。宽度不足时让控制区换行或堆叠，保持从上到下的操作顺序。系统设置按任务分类，切换分类保留编辑状态。
 
-- 发丝线：`1px` `--hair` / `--hair-strong`  
-- 圆角：`sm 4 / md 6 / lg 8`；pill 仅胶囊切换
+## Elevation & Depth
 
-### 动效
+金属质感、螺丝和内描边集中在仪表与硬件页头。操作区使用实色面板、细边框和弱分隔线。图表弱化网格，面积用低透明度填充。需要核对的项目只在对应行强调。
 
-```
---dur-press 120ms
---dur-fast  150ms
---dur-base  200ms
---dur-slow  250ms  // 上限
-```
+## Shapes
 
-- 读数（温/转/频/拖拽曲线）**瞬时**  
-- 装饰动画 **零**（加载态除外）  
-- 禁 `transition: all`
+小圆角用于控件，中等圆角用于按钮，较大圆角用于面板。胶囊形仅用于切换控件。应用、托盘和安装器共用蓝底银白 LC 图标，标题栏使用同源图像。替换后检查托盘尺寸下的字母轮廓和透明边缘。
 
-## 组件约定
+## Components
 
-### 控制模块三段式（Phase D）
+### 概览与仪表
 
-1. **读数头**：标题 + 当前值（mono）+ 状态 badge  
-2. **控件**：slider / switch / 分段  
-3. **应用确认**：待应用 → 应用中 → 成功/失败（可回读）
+[双风扇仪表](JiaoLongControl/Client/src/components/common/ThermalPanel.vue) 左右圆环分别展示 CPU 和 GPU 风扇转速。各自取风扇通道的 RPM，指针上限取共享转速常量。越界只截断图形，保留原始数值。温度分列在中央，功耗估算放在性能模式行。两路负载齐全才估算，旧读数参与计算时标记过期。
 
-### 按钮
+散热模组原图与仪表共用坐标系，换图要对齐两侧轴心。图中不烘焙文字和读数。插图按当前页面加载，图表和明细表进入可视范围时再创建。概览的状态摘要和明细共用一次回读。
 
-- 主操作使用带对比文字的实心蓝色按钮
-- 次操作：描边 / 低对比底  
-- 危险：语义红描边或文字，二次确认  
-- 禁紫渐变 CTA
+### 控件与反馈
 
-### 图表
-
-- 主题无霓虹  
-- 面积低透明度  
-- 网格弱化（`rgba(255,255,255,.05)`）  
-- 实时曲线 `animation: false`
-
-## 已拆除（不得回潮）
-
-- `--color-accent-purple` 主色地位  
-- `--glow-*` 与 body 多层 `radial-gradient`  
-- `.glass-card` backdrop-blur  
-- `.neon-*` / `cyber-*` 命名与视觉  
-- 假 ECG、无限 spin/pulse 装饰  
-- 紫渐变 apply 按钮
-
-## 文件映射
-
-| 关注点 | 路径 |
+| 场景 | 交互和文案 |
 |---|---|
-| CSS 令牌 | `Client/src/assets/Global.scss` |
-| Tailwind 映射 / 基底 | `Client/src/style.css` |
-| 壳 | `Client/src/pages/Main.vue` |
-| 首页 | `Client/src/pages/Home.vue` |
-| 温度逻辑 | `Client/src/utils/temperature.ts` |
-| 动效遗产 | `../docs/07_动效原则.md`（**父仓**） |
-| 决策与冻结表 | `docs/UI重构_最终方案_v4.md`（本仓，**现行**）<br>`../docs/09_UI全量重设计计划.md`（**父仓，已被取代**） |
+| 性能模式 | 按办公、游戏、狂飙排列。自定义功耗单列，用户选择、固件回读和命令结果分别显示。切档后同步明细和还原范围。 |
+| 参数调整 | 使用 [ApplyBar](JiaoLongControl/Client/src/components/common/ApplyBar.vue)。调整后给出待应用状态，执行时防止重复提交。重置表单、保存设置和应用到硬件分别命名。 |
+| 开关 | 设置行写清功能、影响和生效时间。尚未读到状态时显示读取提示。支持回读的硬件开关按实测显示，需要重启的开关说明当前显示的是请求值。 |
+| 风扇曲线 | 支持拖动和键盘输入数值。展示保存进度，切页保留最后一次编辑。恢复默认只影响曲线，交还 EC 温控另行确认并列出连带影响。 |
+| [功能明细与还原](JiaoLongControl/Client/src/components/common/AppliedFeaturesBoard.vue) | 设置值和实测值分列，技术详情按需展开。筛选只影响显示。单项和批量还原前都要说明影响范围，批量还原同时说明跳过的项目。 |
+
+### 状态与措辞
+
+按钮用动词和对象，如「编辑风扇曲线」「重新读取」。提示先写发生了什么，再给下一步。只收到命令确认时用「已接受，生效未确认」。部分完成时指出失败步骤和已保留的设置。已保存的偏好、实测结果和下次启动行为分别描述。
+
+缺测用「—」，真实零值保留。读取失败但有旧值时保留上次读数并标记过期，历史曲线在缺测处断开。「无法读取」表示设备不提供读数，「读取失败」表示本次查询没有取得结果，「设置与实测不一致」表示两个值都已取得。
+
+## Do's and Don'ts
+
+提交前在白色、深灰和跟随系统下检查首屏及滚动区域。缩到最小窗口，检查页头、表格和操作条。用键盘完成导航、编辑和取消确认。用模拟桥接覆盖正常、真零、缺测、过期、写入被拒和命令已接受但未确认。快速切页并检查是否重复加载配图、重复查询或丢失编辑。
+
+实时读数和拖动即时更新，动效只用于交互反馈与加载。禁用全属性过渡、装饰性循环动画、假波形、紫色渐变主按钮、霓虹光晕、背景模糊和多层径向渐变。不要把缺测显示为零、关闭或已生效。

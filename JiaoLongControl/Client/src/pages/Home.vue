@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import { ChevronDown, ChevronRight, Cpu, Fan, Power, SlidersHorizontal } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Cpu, Fan, Power, SlidersHorizontal, Zap } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import TrendChart from '@/components/common/TrendChart.vue'
 import ThermalPanel from '@/components/common/ThermalPanel.vue'
@@ -25,10 +25,25 @@ const modeOptions: FirmwareMode[] = ['quiet', 'balance', 'performance']
 
 const features = useTemplateRef('features')
 const details = useTemplateRef('details')
+const detailsButton = useTemplateRef('detailsButton')
+function returnToTop() {
+  detailsButton.value?.closest('.page-shell')?.scrollTo({ top: 0 })
+  detailsButton.value?.focus({ preventScroll: true })
+}
 function showDetails() {
   details.value?.focus({ preventScroll: true })
   details.value?.scrollIntoView({ block: 'start' })
 }
+
+// 两路负载都可用时才估算总功耗。该值不参与控制。
+const packagePower = computed(() => {
+  const { cpuUsageValue: cpu, gpuUtilization: gpu } = systemInfoStore
+  if (cpu === null || gpu === null) return null
+  return Math.round((cpu * 45 + gpu * 80) / 100)
+})
+const powerStale = computed(
+  () => systemInfoStore.cpuUsage.state === 'stale' || systemInfoStore.gpuDynamic.state === 'stale',
+)
 
 const fanStatus = computed(() => {
   const service = fanStore.curveService
@@ -85,7 +100,7 @@ async function runSelection(sel: ModeSelection) {
         failedTimer = null
       }
     }
-    if (!ok) Message.warning(modeStore.lastErrorOr || '命令已接受，回读未确认')
+    if (!ok) Message.warning(modeStore.lastErrorOr || '已发送命令，生效未确认')
     return
   }
   // 重入（上一次切换仍在途）不是失败：这次点击根本没有下发，给它标 3 秒错误态是假红。
@@ -213,6 +228,12 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
         >
           <SlidersHorizontal :size="18" /> 自定义
         </button>
+        <div class="power" title="根据 CPU 和 GPU 负载估算">
+          <Zap :size="17" aria-hidden="true" />
+          <span>封装功耗估算</span>
+          <b>{{ packagePower ?? '—' }} W</b>
+          <span v-if="powerStale" class="warn">读数过期</span>
+        </div>
         <div class="mode-observed" role="status" aria-live="polite">
           <span>固件档位</span>
           <b>{{ modeStore.firmwareLabel || '未读取' }}</b>
@@ -254,7 +275,7 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
             <span>CPU 峰值 {{ historySummary.cpuPeak ?? '—' }}°C</span>
             <span>GPU 峰值 {{ historySummary.gpuPeak ?? '—' }}°C</span>
             <span :class="{ warn: historySummary.abnormal }"
-              >异常样本 {{ historySummary.abnormal }}</span
+              >高温样本 {{ historySummary.abnormal }}</span
             >
           </div>
         </section>
@@ -267,12 +288,12 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
             @focus="preloadPage('fan-curve')"
             @click="pageStore.setPage('fan-curve')"
           >
-            <Fan />管理风扇策略<ChevronRight />
+            <Fan />编辑风扇曲线<ChevronRight />
           </button>
           <section class="panel-card highlights">
             <h2>
-              <button type="button" @click="showDetails">
-                已应用功能 <ChevronDown :size="20" />
+              <button ref="detailsButton" type="button" @click="showDetails">
+                功能明细与还原 <ChevronDown :size="20" />
               </button>
             </h2>
             <div class="status-row">
@@ -294,8 +315,8 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
         </div>
       </div>
     </div>
-    <div ref="details" tabindex="-1" aria-label="已应用功能明细" role="region">
-      <AppliedFeaturesBoard ref="features" />
+    <div ref="details" tabindex="-1" aria-label="功能明细与还原" role="region">
+      <AppliedFeaturesBoard ref="features" @back="returnToTop" />
     </div>
   </PageShell>
 </template>
@@ -395,8 +416,22 @@ button {
   opacity: 0.72;
 }
 
-.mode-observed {
+.power {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  b {
+    color: var(--ink);
+    font-size: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.mode-observed {
+  border-left: 1px solid var(--hair-strong);
+  padding-left: 1.4vw;
   font-size: 14px;
   color: var(--muted);
   gap: 10px;
@@ -534,7 +569,11 @@ button {
   background: var(--accent-dim);
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1150px) {
+  .status-strip {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
   .mode-observed {
     flex-wrap: wrap;
   }

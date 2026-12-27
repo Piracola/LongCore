@@ -12,9 +12,11 @@ namespace JiaoLongControl.Server.Core.Controllers
 
         public CommandResult Get()
         {
-            var res =  MethodServices.GetValue<GpuMode>(MethodName.GpuMode);
-            
-            return new CommandResult(true,"获取成功", (byte)res);
+            // 按枚举读取会把失败的默认值 0 误认成混合输出。
+            var mode = (GpuMode)MethodServices.GetValue<byte>(MethodName.GpuMode);
+            if (mode is not (GpuMode.HybridMode or GpuMode.DiscreteMode))
+                return new CommandResult(false, "未能读取显卡输出模式");
+            return new CommandResult(true, "读取成功", (byte)mode);
         }
 
         public CommandResult Set(GpuMode mode)

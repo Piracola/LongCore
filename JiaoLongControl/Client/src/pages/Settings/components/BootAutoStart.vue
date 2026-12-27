@@ -2,45 +2,21 @@
 import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import SettingCardComponent from '@/components/common/SettingCardComponent.vue'
+import DeviceSwitch from './DeviceSwitch.vue'
 import { Boot } from '@/utils/bridge'
 import { useConfigStore } from '@/stores/config'
 
 const configStore = useConfigStore()
 
-// 开机自启 = 注册 Windows 计划任务 (AutoStartController, 携带 --boot 参数启动)
-const autoStart = ref(false)
-const autoStartLoading = ref(false)
-
 // 自启时最小化 = App.BootMinimized 配置, 仅当自启开启时显示
-const minimized = computed(() => configStore.config?.App.BootMinimized ?? false)
+const minimized = computed(() => configStore.config?.App.BootMinimized)
 const minimizedLoading = ref(false)
 
-onMounted(async () => {
-  try {
-    const res = await Boot.IsEnabled()
-    autoStart.value = res.Data
-  } catch (e) {
-    autoStart.value = false
-    Message.error(`获取开机自启状态失败：${(e as Error)?.message ?? e}`)
-  }
-  await configStore.fetchConfig()
-})
+onMounted(() => configStore.fetchConfig())
 
-async function onAutoStartChange(next: string | number | boolean) {
-  if (typeof next !== 'boolean') return
-  autoStartLoading.value = true
-  try {
-    const res = next ? await Boot.Enable() : await Boot.Disable()
-    if (!res.Success) {
-      Message.error(res.Message || (next ? '启用开机自启失败' : '关闭开机自启失败'))
-      return
-    }
-    autoStart.value = next
-  } catch (e) {
-    Message.error(`${next ? '启用' : '关闭'}开机自启失败：${(e as Error)?.message ?? e}`)
-  } finally {
-    autoStartLoading.value = false
-  }
+async function readAutoStart() {
+  const result = await Boot.IsEnabled()
+  return result.Success && typeof result.Data === 'boolean' ? result.Data : null
 }
 
 async function onMinimizedChange(next: string | number | boolean) {
@@ -52,11 +28,11 @@ async function onMinimizedChange(next: string | number | boolean) {
     const res = await configStore.saveConfig()
     if (!res?.Success) {
       configStore.config.App.BootMinimized = prev
-      Message.error(res?.Message || '保存失败')
+      Message.error(res?.Message || '未能保存自启时最小化设置')
     }
-  } catch (e) {
+  } catch {
     configStore.config.App.BootMinimized = prev
-    Message.error(`保存失败：${(e as Error)?.message ?? e}`)
+    Message.error('未能保存自启时最小化设置')
   } finally {
     minimizedLoading.value = false
   }
@@ -64,34 +40,18 @@ async function onMinimizedChange(next: string | number | boolean) {
 </script>
 
 <template>
-  <div class="contents space-y-3">
-    <setting-card-component
-      title="开机自启"
-      description="登录 Windows 时启动 LongCore，自动应用你已开启的硬件策略。"
-    >
+  <DeviceSwitch
+    title="开机自启"
+    description="登录 Windows 时启动 LongCore。"
+    :read="readAutoStart"
+    :write="(on) => (on ? Boot.Enable() : Boot.Disable())"
+  >
+    <setting-card-component title="自启时最小化" description="在托盘运行，双击图标打开窗口。">
       <template #extra>
+        <span v-if="minimized === undefined" class="control-note">未读到设置</span>
         <a-switch
-          :model-value="autoStart"
-          :loading="autoStartLoading"
-          @change="onAutoStartChange($event)"
-        >
-          <template #checked-icon>
-            <icon-check />
-          </template>
-          <template #unchecked-icon>
-            <icon-close />
-          </template>
-        </a-switch>
-      </template>
-    </setting-card-component>
-
-    <setting-card-component
-      v-if="autoStart"
-      title="自启时最小化"
-      description="登录后先在托盘运行，稍后在后台加载界面。双击托盘图标可随时打开。"
-    >
-      <template #extra>
-        <a-switch
+          v-else
+          aria-label="自启时最小化"
           :model-value="minimized"
           :loading="minimizedLoading"
           @change="onMinimizedChange($event)"
@@ -105,7 +65,5 @@ async function onMinimizedChange(next: string | number | boolean) {
         </a-switch>
       </template>
     </setting-card-component>
-  </div>
+  </DeviceSwitch>
 </template>
-
-<style scoped></style>

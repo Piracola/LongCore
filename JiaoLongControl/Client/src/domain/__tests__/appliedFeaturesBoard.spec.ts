@@ -3,6 +3,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import AppliedFeaturesBoard from '@/components/common/AppliedFeaturesBoard.vue'
 import { APPLIED_FEATURES } from '@/domain/appliedFeatures'
+import { useModeStore } from '@/stores/mode'
 
 /**
  * 看板组件：注册表驱动（行数 === 注册表长度）+ 反向验证。
@@ -164,7 +165,17 @@ beforeEach(() => {
 function mountBoard(): VueWrapper {
   const pinia = createPinia()
   setActivePinia(pinia)
-  return mount(AppliedFeaturesBoard, { global: { plugins: [pinia] } })
+  const wrapper = mount(AppliedFeaturesBoard, { global: { plugins: [pinia] } })
+  // jsdom 暂未实现原生 dialog 的这两个方法，交互走真实的按钮和 open 状态。
+  const dialog = wrapper.get('dialog').element
+  dialog.showModal = () => {
+    dialog.open = true
+  }
+  dialog.close = () => {
+    dialog.open = false
+    dialog.dispatchEvent(new Event('close'))
+  }
+  return wrapper
 }
 
 function rowOf(wrapper: VueWrapper, name: string) {
@@ -176,11 +187,47 @@ function rowOf(wrapper: VueWrapper, name: string) {
 }
 
 describe('已应用功能看板', () => {
+  it('切档后更新自定义功耗和还原范围，不重复查询开机自启。Fn 切档同步更新', async () => {
+    const oldMode = RAW_DATA['PerformanceMode.Get']
+    const oldCustom = RAW_DATA['CPU.GetCustomMode']
+    RAW_DATA['CPU.GetCustomMode'] = false
+    const wrapper = mountBoard()
+    try {
+      await flushPromises()
+      const plan = () => wrapper.get('.btn-restore').text()
+      const before = plan()
+      const actual = () => rowOf(wrapper, '自定义功耗').findAll('td')[2]!.text()
+      expect(actual()).toBe('已关闭')
+      const mode = useModeStore()
+      mode.syncing = true
+      await wrapper.vm.$nextTick()
+      RAW_DATA['CPU.GetCustomMode'] = true
+      RAW_DATA['PerformanceMode.Get'] = 3
+      mode.syncing = false
+      await flushPromises()
+      expect(actual()).toBe('已开启')
+      expect(rowOf(wrapper, '性能模式').text()).toContain('自定义功耗')
+      expect(plan()).not.toBe(before)
+      RAW_DATA['CPU.GetCustomMode'] = false
+      RAW_DATA['PerformanceMode.Get'] = 0
+      mode.applyHotkeyMirror(0)
+      await flushPromises()
+      expect(actual()).toBe('已关闭')
+      expect(plan()).toBe(before)
+      expect(hostCalls.filter((name) => name === 'AutoStart.IsEnabled')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      RAW_DATA['PerformanceMode.Get'] = oldMode
+      RAW_DATA['CPU.GetCustomMode'] = oldCustom
+    }
+  })
+
   it('移除偏移后，核心和显存行共享同一份独立复核读数', async () => {
     const wrapper = mountBoard()
     await flushPromises()
     shouldFail = (ns, method) => ns === 'NvidiaGpu' && method === 'GetClockOffsets'
     await rowOf(wrapper, '核心频率偏移').get('.btn-remove').trigger('click')
+    await wrapper.get('.confirm-restore').trigger('click')
     await flushPromises()
     expect(hostCalls.filter((name) => name === 'NvidiaGpu.GetClockOffsets')).toHaveLength(2)
     for (const name of ['核心频率偏移', '显存频率偏移']) {
@@ -201,7 +248,7 @@ describe('已应用功能看板', () => {
     try {
       await flushPromises()
       expect(hostCalls).toContain('NvidiaGpu.GetClockOffsets')
-      expect(wrapper.get('.head-main').text()).toContain(`注册表 ${APPLIED_FEATURES.length} 项`)
+      expect(wrapper.get('.head-main').text()).toContain(`共 ${APPLIED_FEATURES.length} 项`)
       expect(wrapper.find('.board-table').exists()).toBe(false)
       await wrapper.get('.btn-refresh').trigger('focusin')
       expect(wrapper.findAll('.feature-row')).toHaveLength(APPLIED_FEATURES.length)
@@ -237,10 +284,10 @@ describe('已应用功能看板', () => {
   it('每行都有意图栏与实测栏（两栏语义）', async () => {
     const wrapper = mountBoard()
     await flushPromises()
-    const row = rowOf(wrapper, '应用内风扇曲线接管')
+    const row = rowOf(wrapper, '应用内曲线')
     const cells = row.findAll('td')
-    expect(cells[1]!.text()).toContain('Fan.Enabled')
-    expect(cells[2]!.text()).toContain('AutoFanControl.IsRunning()')
+    expect(cells[1]!.text()).toBe('已开启')
+    expect(cells[2]!.text()).toBe('已开启')
     // 该行配置 true + 回读 true → 已生效
     expect(cells[3]!.text()).toContain('已生效')
   })
@@ -253,11 +300,9 @@ describe('已应用功能看板', () => {
 
     const first = mountBoard()
     await flushPromises()
-    const intentA = rowOf(first, '应用内风扇曲线接管').findAll('td')[1]!.text()
-    expect(intentA).toContain('Fan.Enabled = true')
-    expect(rowOf(first, '长时功耗 SPL').findAll('td')[1]!.text()).toContain(
-      'Cpu.Custom.CpuLongPower = 55',
-    )
+    const intentA = rowOf(first, '应用内曲线').findAll('td')[1]!.text()
+    expect(intentA).toContain('已开启')
+    expect(rowOf(first, '长时功耗 SPL').findAll('td')[1]!.text()).toContain('55 W')
 
     RAW_DATA['ConfigCtrl.GetConfig'] = {
       ...base,
@@ -267,12 +312,10 @@ describe('已应用功能看板', () => {
     try {
       const second = mountBoard()
       await flushPromises()
-      const intentB = rowOf(second, '应用内风扇曲线接管').findAll('td')[1]!.text()
-      expect(intentB).toContain('Fan.Enabled = false')
+      const intentB = rowOf(second, '应用内曲线').findAll('td')[1]!.text()
+      expect(intentB).toContain('已关闭')
       expect(intentB).not.toBe(intentA)
-      expect(rowOf(second, '长时功耗 SPL').findAll('td')[1]!.text()).toContain(
-        'Cpu.Custom.CpuLongPower = 77',
-      )
+      expect(rowOf(second, '长时功耗 SPL').findAll('td')[1]!.text()).toContain('77 W')
     } finally {
       RAW_DATA['ConfigCtrl.GetConfig'] = base
     }
@@ -283,31 +326,50 @@ describe('已应用功能看板', () => {
     await flushPromises()
     const item = APPLIED_FEATURES.find((f) => f.id === 'cpu.long-power')!
     const text = rowOf(wrapper, item.name).text()
-    expect(text).toContain('不可回读')
-    expect(text.split(item.readbackNote).length - 1, 'readbackNote 出现次数').toBe(1)
+    expect(text).toContain('无法读取')
+    expect(text).not.toContain(item.readbackNote)
+    await wrapper.findAll('input').at(-1)!.setValue(true)
+    expect(rowOf(wrapper, item.name).text().split('固件不提供此限制的实际值').length - 1).toBe(1)
   })
 
-  it('「全部还原」按钮逐项说明覆盖范围（aria-label = title，含覆盖项名与不覆盖原因）', async () => {
+  it('批量还原先展示操作范围和跳过原因，取消不写硬件', async () => {
     const wrapper = mountBoard()
     await flushPromises()
-    const btn = wrapper.find('.btn-restore')
-    const label = btn.attributes('aria-label') ?? ''
-    expect(label.length).toBeGreaterThan(20)
-    expect(label).toBe(btn.attributes('title'))
-    expect(label).toMatch(/本次覆盖 \d+ 项：/)
-    expect(label).toContain('应用内风扇曲线接管') // 本次覆盖到的项，按名字列出
-    expect(label).toContain('非本软件下发') // 不覆盖的原因（GPU 偏移/灯效模式）
-    expect(label).toContain('核心频率偏移')
-    expect(wrapper.find('[data-testid="restore-scope"]').text()).toBe(label)
-    // 不是只有一个数字：按钮文字仍是「全部还原（N 项）」，覆盖范围另有说明
-    expect(btn.text()).toMatch(/全部还原（\d+ 项）/)
+    expect(wrapper.get('.btn-restore').text()).toMatch(/批量还原（\d+ 项）/)
+    const before = hostCalls.length
+    await wrapper.get('.btn-restore').trigger('click')
+    const scope = wrapper.get('[data-testid="restore-scope"]').text()
+    expect(scope).toContain('应用内曲线')
+    expect(scope).toContain('由其他软件管理')
+    expect(scope).toContain('核心频率偏移')
+    await wrapper.get('.cancel-restore').trigger('click')
+    expect(hostCalls.length).toBe(before)
+  })
+
+  it('筛选功能时保留全部还原范围，技术详情按需显示原始值', async () => {
+    const wrapper = mountBoard()
+    await flushPromises()
+    const before = wrapper.get('.btn-restore').text()
+    await wrapper
+      .findAll('.filters button')
+      .find((b) => b.text() === '风扇')!
+      .trigger('click')
+    expect(wrapper.findAll('.feature-row').length).toBe(
+      APPLIED_FEATURES.filter((x) => x.group === 'fan').length,
+    )
+    expect(wrapper.get('.btn-restore').text()).toBe(before)
+    expect(wrapper.find('code').exists()).toBe(false)
+    await wrapper.findAll('input').at(-1)!.setValue(true)
+    const row = rowOf(wrapper, '应用内曲线')
+    expect(row.text()).toContain('Fan.Enabled = true')
+    expect(row.text()).toContain('AutoFanControl.IsRunning()')
   })
 
   it('不可回读的项显示原因而不是移除按钮', async () => {
     const wrapper = mountBoard()
     await flushPromises()
     const row = rowOf(wrapper, '长时功耗 SPL')
-    expect(row.text()).toContain('不可回读')
+    expect(row.text()).toContain('无法读取')
     expect(row.text()).toContain('无法还原')
     expect(row.find('button').exists()).toBe(false)
   })
@@ -320,13 +382,13 @@ describe('已应用功能看板', () => {
     await flushPromises()
     for (const name of ['风扇曲线合并', '长时功耗 SPL']) {
       const row = rowOf(wrapper, name)
-      expect(row.text()).toContain('不可回读')
+      expect(row.text()).toContain('无法读取')
       expect(row.text()).toContain('无法还原')
       expect(row.find('button').exists(), name).toBe(false)
     }
     // 可移除的行必须写明结果要被独立重读确认，而不是"点一下就算成功"
-    expect(rowOf(wrapper, '应用内风扇曲线接管').find('button').attributes('title')).toContain(
-      '写后独立重读',
+    expect(rowOf(wrapper, '应用内曲线').find('button').attributes('title')).toContain(
+      '还原后重新读取',
     )
   })
 
@@ -337,16 +399,17 @@ describe('已应用功能看板', () => {
     try {
       const wrapper = mountBoard()
       await flushPromises()
-      const before = rowOf(wrapper, '应用内风扇曲线接管').findAll('td')[1]!.text()
-      expect(before).toContain('Fan.Enabled = true')
+      const before = rowOf(wrapper, '应用内曲线').findAll('td')[1]!.text()
+      expect(before).toContain('已开启')
 
-      await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+      await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+      await wrapper.get('.confirm-restore').trigger('click')
       await flushPromises()
 
       // 保存失败 → 回滚显示值 + 重拉配置；绝不让意图栏显示一个没落盘的值
-      const after = rowOf(wrapper, '应用内风扇曲线接管').findAll('td')[1]!.text()
+      const after = rowOf(wrapper, '应用内曲线').findAll('td')[1]!.text()
       expect(after).toBe(before)
-      expect(wrapper.find('.board-result').text()).toContain('未确认移除成功')
+      expect(wrapper.find('.board-result').text()).toContain('还原未确认')
     } finally {
       RAW_DATA['ConfigCtrl.GetConfig'] = base
       shouldFail = () => false
@@ -358,13 +421,14 @@ describe('已应用功能看板', () => {
     const wrapper = mountBoard()
     await flushPromises()
 
-    const row = rowOf(wrapper, '应用内风扇曲线接管')
+    const row = rowOf(wrapper, '应用内曲线')
     const before = row.text().replace(/\s+/g, ' ')
     expect(before).toContain('读取失败')
     expect(before).not.toContain('已生效')
     expect(row.find('button').exists()).toBe(true) // 该行本可移除
 
     await row.find('button').trigger('click')
+    await wrapper.get('.confirm-restore').trigger('click')
     await flushPromises()
 
     const whole = wrapper.text()
@@ -377,7 +441,7 @@ describe('已应用功能看板', () => {
     console.log(`[反向验证] 移除结论: ${result.replace(/\s+/g, ' ')}`)
 
     expect(whole).not.toContain('已移除')
-    expect(rowOf(wrapper, '应用内风扇曲线接管').text()).toContain('读取失败')
+    expect(rowOf(wrapper, '应用内曲线').text()).toContain('读取失败')
     // 复合写入把"回读不一致"记为 failed，而不是成功
     expect(steps).toContain('失败')
   })
@@ -387,15 +451,16 @@ describe('已应用功能看板', () => {
     await flushPromises()
 
     hostCalls = []
-    await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+    await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+    await wrapper.get('.confirm-restore').trigger('click')
     await flushPromises()
 
     // 掩码必须先于失败判据被撤掉：这一步以前整个缺失，界面却是绿的
     const removalCalls = hostCalls.filter((c) => c !== 'AutoFan.IsRunning')
     expect(removalCalls).toEqual(['AutoFan.Stop', 'Fan.RemoveFanSpeed', 'ConfigCtrl.SetConfig'])
     const steps = wrapper.find('.steps').text().replace(/\s+/g, ' ')
-    expect(steps).toContain('移除转速设置（撤掉手动掩码，EC 温控重新生效）')
-    expect(steps).toContain('关闭「开机自动拉起曲线」意图并保存配置')
+    expect(steps).toContain('解除手动转速限制，恢复 EC 温控')
+    expect(steps).toContain('关闭曲线自动启动并保存')
   })
 
   it('撤手动掩码失败 → 中止后续步骤，界面绝不报「已移除」', async () => {
@@ -403,7 +468,8 @@ describe('已应用功能看板', () => {
     const wrapper = mountBoard()
     await flushPromises()
 
-    await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+    await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+    await wrapper.get('.confirm-restore').trigger('click')
     await flushPromises()
 
     const steps = wrapper.find('.steps').text().replace(/\s+/g, ' ')
@@ -413,14 +479,14 @@ describe('已应用功能看板', () => {
 
     expect(steps).toContain('失败')
     // 第三步没执行：意图不能显示成"已清掉"
-    expect(steps).not.toContain('关闭「开机自动拉起曲线」意图并保存配置')
-    expect(result).toContain('未确认移除成功')
-    expect(wrapper.text()).not.toContain('已移除并回读确认')
+    expect(steps).not.toContain('关闭曲线自动启动并保存')
+    expect(result).toContain('还原未确认')
+    expect(wrapper.text()).not.toContain('已确认还原')
   })
 
   it('FIX-1：Stop 报失败但回读 IsRunning=false → 视为已停，照常撤掩码 + 落盘', async () => {
     // 后端历史上「真停成功」也会报 Success=false。只看返回值 → 第一步判 failed →
-    // 撤掩码与落盘永不执行，而界面只说「未确认移除成功」（EC 温控接不回来）。
+    // 撤掩码与落盘永不执行，而界面只说「还原未确认」（EC 温控接不回来）。
     const base = RAW_DATA['AutoFan.IsRunning']
     RAW_DATA['AutoFan.IsRunning'] = false
     shouldFail = (namespace, method) => namespace === 'AutoFan' && method === 'Stop'
@@ -429,17 +495,19 @@ describe('已应用功能看板', () => {
       await flushPromises()
 
       hostCalls = []
-      await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+      await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+      await wrapper.get('.confirm-restore').trigger('click')
       await flushPromises()
 
       const removalCalls = hostCalls.filter((c) => c !== 'AutoFan.IsRunning')
       expect(removalCalls).toEqual(['AutoFan.Stop', 'Fan.RemoveFanSpeed', 'ConfigCtrl.SetConfig'])
       const steps = wrapper.find('.steps').text().replace(/\s+/g, ' ')
-      // 三步全绿（CompositeSteps 只渲染状态，逐项 message 在 composable 里，见曲线页用例）
+      // 命令步骤与最终回读结果分列，只有独立复核的步骤标为成功。
       expect(steps).not.toContain('失败')
-      expect(steps).toContain('停止应用内曲线服务成功')
-      // 判据来自回读：三步都跑完，最终结论是"已移除并回读确认"
-      expect(wrapper.find('.board-result').text()).toContain('已移除并回读确认')
+      expect(steps).toContain('停止应用内曲线服务 已执行，未单独验证')
+      expect(steps).toContain('重新读取应用内曲线成功')
+      // 判据来自回读：三步都跑完，最终结论是"已确认还原"
+      expect(wrapper.find('.board-result').text()).toContain('已确认还原')
     } finally {
       RAW_DATA['AutoFan.IsRunning'] = base
       shouldFail = () => false
@@ -453,7 +521,8 @@ describe('已应用功能看板', () => {
       await flushPromises()
 
       hostCalls = []
-      await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+      await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+      await wrapper.get('.confirm-restore').trigger('click')
       await flushPromises()
 
       expect(hostCalls).toContain('AutoFan.Stop')
@@ -462,8 +531,8 @@ describe('已应用功能看板', () => {
       expect(hostCalls).not.toContain('ConfigCtrl.SetConfig')
       const steps = wrapper.find('.steps').text().replace(/\s+/g, ' ')
       expect(steps).toContain('独立回读 AutoFanControl.IsRunning() 确认仍在运行')
-      expect(wrapper.find('.board-result').text()).toContain('未确认移除成功')
-      expect(wrapper.text()).not.toContain('已移除并回读确认')
+      expect(wrapper.find('.board-result').text()).toContain('还原未确认')
+      expect(wrapper.text()).not.toContain('已确认还原')
     } finally {
       shouldFail = () => false
     }
@@ -477,14 +546,15 @@ describe('已应用功能看板', () => {
       await flushPromises()
 
       hostCalls = []
-      await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+      await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+      await wrapper.get('.confirm-restore').trigger('click')
       await flushPromises()
 
       expect(hostCalls).not.toContain('Fan.RemoveFanSpeed')
       expect(hostCalls).not.toContain('ConfigCtrl.SetConfig')
       const steps = wrapper.find('.steps').text().replace(/\s+/g, ' ')
       expect(steps).toContain('回读无数据，未确认已停止')
-      expect(wrapper.text()).not.toContain('已移除并回读确认')
+      expect(wrapper.text()).not.toContain('已确认还原')
     } finally {
       shouldFail = () => false
     }
@@ -507,10 +577,11 @@ describe('已应用功能看板', () => {
       const wrapper = mountBoard()
       await flushPromises()
 
-      expect(rowOf(wrapper, '应用内风扇曲线接管').text().replace(/\s+/g, ' ')).toContain('读取失败')
+      expect(rowOf(wrapper, '应用内曲线').text().replace(/\s+/g, ' ')).toContain('读取失败')
 
       hostCalls = []
-      await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+      await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+      await wrapper.get('.confirm-restore').trigger('click')
       await flushPromises()
 
       expect(hostCalls).toContain('AutoFan.Stop')
@@ -519,8 +590,8 @@ describe('已应用功能看板', () => {
       expect(hostCalls).not.toContain('ConfigCtrl.SetConfig')
       // 保守分支：读失败 ≠ 已停止（不能拿旧契约的 Data=false 当停止证据）
       expect(wrapper.find('.steps').text().replace(/\s+/g, ' ')).toContain('未确认已停止')
-      expect(wrapper.find('.board-result').text()).toContain('未确认移除成功')
-      expect(wrapper.text()).not.toContain('已移除并回读确认')
+      expect(wrapper.find('.board-result').text()).toContain('还原未确认')
+      expect(wrapper.text()).not.toContain('已确认还原')
     } finally {
       RAW_DATA['AutoFan.IsRunning'] = base
       legacyContractOn = () => false
@@ -538,18 +609,19 @@ describe('已应用功能看板', () => {
       await flushPromises()
 
       // 读不到 ≠ 没在跑：行必须显示读取失败，不是"未生效"
-      const before = rowOf(wrapper, '应用内风扇曲线接管').text().replace(/\s+/g, ' ')
+      const before = rowOf(wrapper, '应用内曲线').text().replace(/\s+/g, ' ')
       expect(before).toContain('读取失败')
       expect(before).not.toContain('已生效')
 
       hostCalls = []
-      await rowOf(wrapper, '应用内风扇曲线接管').find('button').trigger('click')
+      await rowOf(wrapper, '应用内曲线').find('button').trigger('click')
+      await wrapper.get('.confirm-restore').trigger('click')
       await flushPromises()
 
       expect(hostCalls).not.toContain('Fan.RemoveFanSpeed')
       expect(hostCalls).not.toContain('ConfigCtrl.SetConfig')
       expect(wrapper.find('.steps').text().replace(/\s+/g, ' ')).toContain('回读异常')
-      expect(wrapper.text()).not.toContain('已移除并回读确认')
+      expect(wrapper.text()).not.toContain('已确认还原')
     } finally {
       throwOn = () => false
       shouldFail = () => false

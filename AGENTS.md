@@ -15,6 +15,10 @@
 | `Doc/` | 截图等静态资源 | 只读 |
 | `vendor/` | 厂商素材与本地工具（**已 gitignore，禁止入库**） | 本地专用 |
 
+## 界面与文案
+
+新增或调整页面时请先读 [DESIGN.md](DESIGN.md)，按同一套布局、主题、读数和操作反馈规则实现。文案示例见 [UX 文案审查](docs/UX文案审查.md)。复核白色与深灰主题时，可在 Client 目录运行 `node scripts/visual-shot.mjs`，该脚本使用模拟硬件数据。
+
 ## 前端命令（工作目录必须是 Client）
 
 > ⚠️ **常见错误**：在仓库根直接跑 `npm run format:check` 会失败——仓库根没有 `package.json`。
