@@ -4,7 +4,7 @@ import { Message } from '@arco-design/web-vue'
 import TrendChart from '@/components/common/TrendChart.vue'
 import PageShell from '@/components/common/PageShell.vue'
 import AppliedFeaturesBoard from '@/components/common/AppliedFeaturesBoard.vue'
-import useStore from '@/stores'
+import useStore, { preloadPage } from '@/stores'
 import { useModeStore, type ModeSelection } from '@/stores/mode'
 import { FIRMWARE_MODE_LABELS, type FirmwareMode } from '@/domain/modes'
 import { useSystemInfoStore } from '@/stores/systemInfo'
@@ -371,8 +371,22 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
                 >
               </div>
               <div class="quick-actions">
-                <button type="button" @click="pageStore.setPage('cpu')">调整 CPU 参数</button>
-                <button type="button" @click="pageStore.setPage('fan-curve')">管理风扇策略</button>
+                <button
+                  type="button"
+                  @pointerdown="preloadPage('cpu')"
+                  @focus="preloadPage('cpu')"
+                  @click="pageStore.setPage('cpu')"
+                >
+                  调整 CPU 参数
+                </button>
+                <button
+                  type="button"
+                  @pointerdown="preloadPage('fan-curve')"
+                  @focus="preloadPage('fan-curve')"
+                  @click="pageStore.setPage('fan-curve')"
+                >
+                  管理风扇策略
+                </button>
               </div>
             </div>
           </section>
@@ -403,6 +417,7 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
                 :series="tempSeries"
                 :times="tempTimes"
                 :height="240"
+                eager
                 area
                 empty-text="温度历史采样中…"
               />

@@ -138,7 +138,7 @@ export function useAppliedFeatures() {
   }
 
   /**
-   * 同一轮刷新的在途去重（2026-10-05 审查 FIX-6）：一次刷新并发 17 个 getter，
+   * 同一轮刷新的在途去重（2026-10-05 审查 FIX-6）：一次刷新并发多个 getter，
    * 反复点「重新读取」会把在途请求叠加（本仓库有过无上界在途请求把宿主卡死的 P0，v4 §4.2）。
    * 不引入新机制：按钮在 `loading` 期间已禁用，这里再挡住程序化调用。
    */
@@ -150,12 +150,15 @@ export function useAppliedFeatures() {
     inflight = (async () => {
       try {
         if (!configStore.config) await configStore.fetchConfig()
-        const withReadback = APPLIED_FEATURES.filter((item) => item.readback !== null)
+        // 多行可取同一个无参 getter 的不同字段。只共享这一轮快照，移除后的复核仍独立读取。
+        const reads = new Map<string, Promise<ObservedRead>>()
         const entries = await Promise.all(
-          withReadback.map(async (item): Promise<[string, ObservedRead]> => [
-            item.id,
-            await readOne(item),
-          ]),
+          APPLIED_FEATURES.filter((item) => item.readback !== null).map(async (item) => {
+            const method = item.readback!.method
+            const read = reads.get(method) ?? readOne(item)
+            reads.set(method, read)
+            return [item.id, await read] as const
+          }),
         )
         observed.value = Object.fromEntries(entries)
       } finally {

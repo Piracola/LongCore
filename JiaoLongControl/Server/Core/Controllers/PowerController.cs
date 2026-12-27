@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using JiaoLongControl.Server.Core.Native;
 using JiaoLongControl.Server.Core.Utils;
 
 namespace JiaoLongControl.Server.Core.Controllers;
@@ -90,7 +91,8 @@ public class PowerController
 
     public CommandResult GetCPUMaxFrequency()
     {
-        if (!TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PROCFREQMAX", out var ac, out var dc, out var error))
+        if (!ProcessorPowerSettings.TryRead(ProcessorPowerSettings.FrequencyLimit, out var ac, out var dc) &&
+            !TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PROCFREQMAX", out ac, out dc, out var error))
             return new CommandResult(false, error);
 
         // Data 必须是**带名字的属性**。值元组只有字段, 而 System.Text.Json 默认不序列化字段 ——
@@ -101,7 +103,8 @@ public class PowerController
 
     public CommandResult GetTurboEnabled()
     {
-        if (!TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE", out var acVal, out var dcVal, out var error))
+        if (!ProcessorPowerSettings.TryRead(ProcessorPowerSettings.BoostMode, out var acVal, out var dcVal) &&
+            !TryQueryHexPair("/query SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE", out acVal, out dcVal, out var error))
             return new CommandResult(false, error);
 
         return new CommandResult(true, "ok", new { ac = acVal != 0, dc = dcVal != 0 });

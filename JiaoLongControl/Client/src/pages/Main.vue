@@ -31,6 +31,8 @@ function showDivider(index: number): boolean {
             :class="['rail-btn', store.SwitchPages === item.id ? 'active' : '']"
             :aria-current="store.SwitchPages === item.id ? 'page' : undefined"
             :aria-label="item.title"
+            @pointerdown="item.preload?.()"
+            @focus="item.preload?.()"
             @click="onClickMenuItem(item.id)"
           >
             <component :is="item.icon" :stroke-width="1.75" class="rail-icon" />
@@ -45,6 +47,8 @@ function showDivider(index: number): boolean {
           :class="['rail-btn', store.SwitchPages === 'settings' ? 'active' : '']"
           :aria-current="store.SwitchPages === 'settings' ? 'page' : undefined"
           aria-label="系统"
+          @pointerdown="settingsItem.preload?.()"
+          @focus="settingsItem.preload?.()"
           @click="onClickMenuItem('settings')"
         >
           <component :is="settingsItem.icon" :stroke-width="1.75" class="rail-icon" />

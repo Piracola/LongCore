@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import AppliedFeaturesBoard from '@/components/common/AppliedFeaturesBoard.vue'
@@ -170,12 +170,49 @@ function mountBoard(): VueWrapper {
 function rowOf(wrapper: VueWrapper, name: string) {
   const row = wrapper
     .findAll('[data-testid="applied-feature-row"]')
-    .find((w) => w.text().includes(name))
+    .find((w) => w.get('.name').text() === name)
   if (!row) throw new Error(`看板里没有这一行：${name}`)
   return row
 }
 
 describe('已应用功能看板', () => {
+  it('屏外先回读并显示摘要，键盘进入看板时能直接访问明细', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    const wrapper = mountBoard()
+    try {
+      await flushPromises()
+      expect(hostCalls).toContain('NvidiaGpu.GetClockOffsets')
+      expect(wrapper.get('.head-main').text()).toContain(`注册表 ${APPLIED_FEATURES.length} 项`)
+      expect(wrapper.find('.board-table').exists()).toBe(false)
+      await wrapper.get('.btn-refresh').trigger('focusin')
+      expect(wrapper.findAll('.feature-row')).toHaveLength(APPLIED_FEATURES.length)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('核心和显存偏移每轮只取一份快照，重新读取时不沿用上一轮', async () => {
+    const countReads = () => hostCalls.filter((call) => call === 'NvidiaGpu.GetClockOffsets').length
+    const wrapper = mountBoard()
+    await flushPromises()
+    expect(countReads()).toBe(1)
+    shouldFail = (ns, method) => ns === 'NvidiaGpu' && method === 'GetClockOffsets'
+    await wrapper.get('.btn-refresh').trigger('click')
+    await flushPromises()
+    expect(countReads()).toBe(2)
+    for (const name of ['核心频率偏移', '显存频率偏移']) {
+      expect(rowOf(wrapper, name).get('.status').text()).toContain('读取失败')
+    }
+    wrapper.unmount()
+  })
+
   it('渲染行数 === 注册表长度（注册表驱动，不是硬编码清单）', async () => {
     const wrapper = mountBoard()
     await flushPromises()

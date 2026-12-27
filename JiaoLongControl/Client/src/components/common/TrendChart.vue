@@ -14,12 +14,13 @@
  * - 单位后缀只在图例与 tooltip 显示，轴刻度保持纯数字。
  * 主题切换重绘由 chartTheme（theme/theme.ts）驱动。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
+import { useFirstVisible } from '@/composables/useFirstVisible'
 import { lazyView } from './lazyView'
 import { chartTheme } from '@/theme/theme'
 import type { TrendSeries } from '@/utils/chart'
 
-// 读到首个有效样本再载入 ECharts，图表加载不阻塞页面的 Suspense。
+// 图表加载不阻塞页面的 Suspense，所有图表都等读到首个有效样本再载入 ECharts。
 const VChart = lazyView(() => import('./trendRenderer'), '图表')
 
 const props = withDefaults(
@@ -29,6 +30,8 @@ const props = withDefaults(
     times: string[]
     /** 图表高度（px），默认 200 */
     height?: number
+    /** 首屏图表跳过视口检测，仅在挂载时读取 */
+    eager?: boolean
     /** 曲线下渐变面积；多序列（≥3）重叠时建议关闭 */
     area?: boolean
     /** 数据全空时的占位文案 */
@@ -36,6 +39,8 @@ const props = withDefaults(
   }>(),
   { height: 200, area: false, emptyText: '暂无数据' },
 )
+const chartRoot = useTemplateRef('chartRoot')
+const visible = props.eager || useFirstVisible(chartRoot)
 
 /** 面板内部字号：本组件一律 10–11px，禁止各页面自定字阶 */
 const AXIS_FONT = 10
@@ -272,7 +277,7 @@ const option = computed(() => {
 </script>
 
 <template>
-  <div class="trend-chart">
+  <div ref="chartRoot" class="trend-chart">
     <!-- 活值图例：色点 + 名称 + 最新读数；点按切换显隐 -->
     <div class="legend-row" role="group" aria-label="序列显隐">
       <button
@@ -292,7 +297,7 @@ const option = computed(() => {
       </button>
     </div>
     <div v-if="anyData && visibleSeries.length > 0" :style="{ height: height + 'px' }">
-      <VChart :option="option" autoresize />
+      <VChart v-if="visible" :option="option" autoresize />
     </div>
     <div v-else class="trend-empty" :style="{ height: height + 'px' }">
       {{ visibleSeries.length === 0 && anyData ? '所有序列已隐藏，点击图例恢复。' : emptyText }}

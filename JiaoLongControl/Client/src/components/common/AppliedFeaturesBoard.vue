@@ -10,10 +10,11 @@
  *   实测 = 桥接 getter 的回读值                （硬件里到底是什么）
  * 两者不一致 → 「配置开着·硬件没写进去」；读不到 → 「不可回读 / 读取失败」，绝不回退 0/false。
  */
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, useTemplateRef } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import CompositeSteps from '@/components/common/CompositeSteps.vue'
 import { useAppliedFeatures } from '@/composables/useAppliedFeatures'
+import { useFirstVisible } from '@/composables/useFirstVisible'
 import {
   CONCLUSION_LABELS,
   groupFeatures,
@@ -27,6 +28,8 @@ interface BoardRow {
 }
 
 const board = useAppliedFeatures()
+// 摘要和回读照常更新，明细表首次可见或键盘导航进入看板时才创建。
+const showTable = useFirstVisible(useTemplateRef('tableArea'))
 
 const groups = computed(() =>
   groupFeatures().map((group) => ({
@@ -101,7 +104,7 @@ async function onRestoreAll() {
 
 <template>
   <section class="board-panel">
-    <header class="board-head">
+    <header class="board-head" @focusin="showTable = true">
       <div class="head-main">
         <h2>已应用功能</h2>
         <p>
@@ -139,8 +142,8 @@ async function onRestoreAll() {
       </div>
     </header>
 
-    <div class="board-scroll">
-      <table class="board-table">
+    <div ref="tableArea" class="board-scroll">
+      <table v-if="showTable" class="board-table">
         <thead>
           <tr>
             <th class="col-name">功能</th>
@@ -347,7 +350,7 @@ async function onRestoreAll() {
 }
 
 .board-scroll {
-  max-height: 420px;
+  height: 420px;
   overflow: auto;
 }
 

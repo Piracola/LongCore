@@ -8,7 +8,7 @@ import { ref, useId } from 'vue'
  * 「未读取 / 待应用 / 被闸门跳过」这些状态 —— 摘要必须把它们抬到标题行，
  * 否则收起就等于把「其实没下发」藏起来（v4 第一性原则 1）。
  *
- * 用 v-show 而非 v-if：正文里有滑条、输入框与逐核数组，销毁会丢状态。
+ * 首次展开再创建滑条和输入框，之后用 v-show 保留编辑状态。
  * 标题是 <h3> 包 <button>（不是 button 包 h3 —— 后者是非法嵌套），
  * 这样屏幕阅读器既能按标题跳转，按钮也带 aria-expanded / aria-controls。
  */
@@ -27,6 +27,12 @@ const props = withDefaults(
 // useId()（Vue 3.5+）：SSR/多实例下稳定唯一，比自增计数器更稳
 const bodyId = `collapsible-body-${useId()}`
 const open = ref(props.defaultOpen)
+const hasOpened = ref(props.defaultOpen)
+
+function toggle() {
+  open.value = !open.value
+  hasOpened.value = true
+}
 </script>
 
 <template>
@@ -37,7 +43,7 @@ const open = ref(props.defaultOpen)
         type="button"
         :aria-expanded="open"
         :aria-controls="bodyId"
-        @click="open = !open"
+        @click="toggle"
       >
         <span class="chev" :class="{ open }" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="12" height="12">
@@ -56,7 +62,7 @@ const open = ref(props.defaultOpen)
       </button>
     </h3>
     <div v-show="open" :id="bodyId" class="body">
-      <slot />
+      <slot v-if="hasOpened" />
     </div>
   </section>
 </template>
