@@ -417,7 +417,12 @@ export const CPU = {
   GetCustomMode: () => call(raw.CPU.GetCustomMode()),
   SetCPUTempWall: (tw: number) => call(raw.CPU.SetCPUTempWall(toByte(tw))),
   GetCPUThermometer: () =>
-    cached(CACHE_TTL_MS, 'CPU.GetCPUThermometer', () => call(raw.CPU.GetCPUThermometer())),
+    cached(CACHE_TTL_MS, 'CPU.GetCPUThermometer', async () => {
+      const result = await call(raw.CPU.GetCPUThermometer())
+      // 旧宿主把 WMI 字节读取失败的 255 包在成功结果里，不能拿它画满刻度或记录峰值。
+      if (result.Success && result.Data === 255) throw new Error('CPU 温度读取失败')
+      return result
+    }),
   GetCpuUsage: () => cached(CACHE_TTL_MS, 'CPU.GetCpuUsage', () => call(raw.CPU.GetCpuUsage())),
   GetCpuInfo: () => cached(STATIC_TTL_MS, 'CPU.GetCpuInfo', () => call(raw.CPU.GetCpuInfo())),
   GetCpuFrequency: () =>

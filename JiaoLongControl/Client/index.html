@@ -21,17 +21,17 @@
     </script>
     <style>
       /* 启动遮罩只有两层: 纯底色 + 一个细弧。
-       * 底色必须与 WPF 侧 UiTheme.Background() 逐位一致(深 #070b1c / 浅 #e9edf5)——
+       * 底色必须与 WPF 侧 UiTheme.Background() 逐位一致(深 #26282b / 浅 #ffffff)——
        * 窗口底色、WebView 底层、页面底色三者同色, 启动过程才不会出现"白一下再变黑"。 */
       :root {
-        --loader-bg: #070b1c;
-        --loader-arc: #22d3ee;
+        --loader-bg: #26282b;
+        --loader-arc: #8eb2ff;
         --loader-track: rgba(255, 255, 255, 0.12);
       }
 
       [data-theme='light'] {
-        --loader-bg: #e9edf5;
-        --loader-arc: #0891b2;
+        --loader-bg: #ffffff;
+        --loader-arc: #133ed2;
         --loader-track: rgba(13, 14, 21, 0.12);
       }
 

@@ -274,6 +274,11 @@ export function useAppliedFeatures() {
         run: async () => ({ accepted: true }),
         verify: async () => {
           const after = await readOne(item)
+          // 核心和显存偏移共享同一个无参 getter，写后复核也要同步两行。
+          for (const feature of APPLIED_FEATURES) {
+            if (feature.readback?.method === item.readback?.method)
+              observed.value[feature.id] = after
+          }
           if (after.state !== 'ok') {
             return { verifiable: true, value: null, matches: false }
           }

@@ -1,29 +1,32 @@
 /* ============================================================
- * LongCore 硬件仪表令牌 (v2 · 09 附录 A 冻结)
+ * LongCore 双风扇仪表主题
  * 深色为默认(:root), 浅色 [data-theme='light'] 覆盖。
  * 权威摘要见 LongCore/DESIGN.md; 动效细则见 docs/07。
  * ============================================================ */
 :root {
   /* ── 表面 (实心, 禁大 blur) ── */
-  --bg-app: #0a0b0f;
-  --bg-panel: #12141a;
-  --bg-raised: #181a22;
-  --bg-inset: #0e1015;
+  color-scheme: dark;
+  --bg-app: #26282b;
+  --bg-panel: #303236;
+  --bg-raised: #3a3d42;
+  --bg-inset: #222427;
+  --title-height: 42px;
 
   /* ── 墨色 ── */
-  --ink: #e8eaef;
-  --muted: #8b93a7;
-  --weak: #5c6478;
+  --ink: #f5f6f8;
+  --muted: #c2c6cf;
+  --weak: #a7acb6;
 
-  /* ── 强调 (唯一功能强调色: 冷青) ── */
-  --accent: #22d3ee;
-  --accent-dim: rgba(34, 211, 238, 0.12);
-  --accent-line: rgba(34, 211, 238, 0.35);
-  --accent-ink: #0a0b0f; /* 强调底上的字色 */
+  /* 链接、选中态和实心操作按钮 */
+  --accent: #8eb2ff;
+  --accent-dim: rgb(113 155 255 / 14%);
+  --accent-line: rgb(131 171 255 / 50%);
+  --accent-ink: #18213b;
+  --action-blue: #2759df;
 
   /* ── 分割 ── */
-  --hair: rgba(255, 255, 255, 0.06);
-  --hair-strong: rgba(255, 255, 255, 0.1);
+  --hair: rgb(255 255 255 / 14%);
+  --hair-strong: rgb(255 255 255 / 24%);
 
   /* ── 温度语义 (与 utils/temperature.ts 同源) ── */
   --temp-cool: #60a5fa;
@@ -67,9 +70,9 @@
   /* ── Tailwind 灰阶主题化 ── */
   --jl-gray-200: #e5e7eb;
   --jl-gray-300: #d1d5db;
-  --jl-gray-400: #9ca3af;
-  --jl-gray-500: #6b7280;
-  --jl-gray-600: #4b5563;
+  --jl-gray-400: #bbc1cd;
+  --jl-gray-500: #aaafba;
+  --jl-gray-600: #9ba2ae;
 
   /* ── 语义色 300/400 ── */
   --jl-rose-400: #fb7185;
@@ -85,7 +88,7 @@
 
   /* ============================================================
    * 迁移别名 (Phase C/D 消费点清零后删除)
-   * 值已对齐新身份: 紫 → 冷青, 玻璃 → 实心, 光晕 → 透明
+   * 旧页面的强调色和背景统一跟随主题
    * ============================================================ */
   --color-bg-primary: var(--bg-app);
   --color-bg-secondary: var(--bg-panel);
@@ -119,22 +122,24 @@
 }
 
 [data-theme='light'] {
-  --bg-app: #f2f4f9;
+  color-scheme: light;
+  --bg-app: #ffffff;
   --bg-panel: #ffffff;
   --bg-raised: #ffffff;
-  --bg-inset: #eef1f6;
+  --bg-inset: #f0f1f4;
 
-  --ink: #1a1b26;
-  --muted: #5a6478;
-  --weak: #7b86a0;
+  --ink: #15171d;
+  --muted: #444954;
+  --weak: #626977;
 
-  --accent: #0891b2;
-  --accent-dim: rgba(8, 145, 178, 0.1);
-  --accent-line: rgba(8, 145, 178, 0.35);
+  --accent: #133ed2;
+  --accent-dim: rgb(19 62 210 / 8%);
+  --accent-line: rgb(19 62 210 / 32%);
   --accent-ink: #ffffff;
+  --action-blue: #0e3bd8;
 
-  --hair: rgba(13, 14, 21, 0.1);
-  --hair-strong: rgba(13, 14, 21, 0.16);
+  --hair: rgb(16 22 37 / 17%);
+  --hair-strong: rgb(16 22 37 / 25%);
 
   --temp-cool: #2563eb;
   --temp-warm: #0891b2;
@@ -148,8 +153,8 @@
   --jl-gray-200: #454d61;
   --jl-gray-300: #525a6e;
   --jl-gray-400: #64708a;
-  --jl-gray-500: #7b86a0;
-  --jl-gray-600: #98a1b5;
+  --jl-gray-500: #646c7e;
+  --jl-gray-600: #697183;
 
   --jl-rose-400: #e11d48;
   --jl-blue-300: #1d4ed8;
@@ -187,9 +192,9 @@ body[arco-theme='dark'] {
   --color-fill-1: rgba(255, 255, 255, 0.04);
   --color-fill-2: rgba(255, 255, 255, 0.08);
   --color-fill-3: rgba(255, 255, 255, 0.12);
-  --color-primary-light-1: rgba(34, 211, 238, 0.9);
-  --color-primary-light-2: rgba(34, 211, 238, 0.8);
-  --color-primary-light-3: rgba(34, 211, 238, 0.6);
+  --color-primary-light-1: var(--accent-dim);
+  --color-primary-light-2: rgb(113 155 255 / 23%);
+  --color-primary-light-3: var(--accent-line);
 }
 
 * {

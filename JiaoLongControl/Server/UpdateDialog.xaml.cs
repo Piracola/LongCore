@@ -50,7 +50,7 @@ namespace JiaoLongControl.Server
 
                 Foreground = System.Windows.Media.Brushes.Black;
                 Resources["BgBrush"] = new System.Windows.Media.SolidColorBrush(
-                    System.Windows.Media.Color.FromRgb(0xF2, 0xF4, 0xF9));
+                    JiaoLongControl.Server.Core.Utils.UiTheme.Background(true));
                 Resources["PanelBrush"] = new System.Windows.Media.SolidColorBrush(
                     System.Windows.Media.Colors.White);
                 Resources["MutedBrush"] = new System.Windows.Media.SolidColorBrush(
@@ -58,9 +58,9 @@ namespace JiaoLongControl.Server
                 Resources["LineBrush"] = new System.Windows.Media.SolidColorBrush(
                     System.Windows.Media.Color.FromRgb(0xE5, 0xE7, 0xEB));
                 Resources["AccentBrush"] = new System.Windows.Media.SolidColorBrush(
-                    System.Windows.Media.Color.FromRgb(0x25, 0x63, 0xEB));
+                    System.Windows.Media.Color.FromRgb(0x13, 0x3E, 0xD2));
                 Resources["PrimaryBrush"] = new System.Windows.Media.SolidColorBrush(
-                    System.Windows.Media.Color.FromRgb(0x25, 0x63, 0xEB));
+                    System.Windows.Media.Color.FromRgb(0x0E, 0x3B, 0xD8));
                 Resources["SecondaryBrush"] = new System.Windows.Media.SolidColorBrush(
                     System.Windows.Media.Color.FromRgb(0xF3, 0xF4, 0xF6));
 

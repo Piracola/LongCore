@@ -36,6 +36,8 @@ interface ModeState {
   selected: ModeSelection | null
   /** 写入在途 */
   syncing: boolean
+  /** 最近一次点选的命令结果，独立于当前激活态。 */
+  lastSelectionOutcome: 'applied' | 'accepted' | 'failed' | null
   /** 最近一次同步失败消息；null = 无失败 */
   lastError: string | null
   /**
@@ -84,6 +86,7 @@ export const useModeStore = defineStore('performanceMode', {
     customOverride: false,
     selected: null,
     syncing: false,
+    lastSelectionOutcome: null,
     lastError: null,
     observedState: 'error',
   }),
@@ -153,6 +156,7 @@ export const useModeStore = defineStore('performanceMode', {
       this.syncing = true
       this.lastError = null
       this.selected = sel
+      this.lastSelectionOutcome = null
       try {
         // 两档语义分开：
         // - preset  = 切固件档位（命令 8），由 EC 自己的功耗表接管；
@@ -206,6 +210,11 @@ export const useModeStore = defineStore('performanceMode', {
         if (!confirmed) {
           this.syncSelectedFromObserved()
         }
+        this.lastSelectionOutcome = confirmed
+          ? 'applied'
+          : acceptedUnconfirmed
+            ? 'accepted'
+            : 'failed'
         useActivityStore().record({
           source: 'user',
           intent:
@@ -213,11 +222,12 @@ export const useModeStore = defineStore('performanceMode', {
               ? '开启自定义功耗覆盖'
               : `切换性能档位：${FIRMWARE_MODE_LABELS[sel.mode]}`,
           requestedValue: sel.kind === 'custom' ? 'custom' : sel.mode,
-          outcome: confirmed ? 'applied' : acceptedUnconfirmed ? 'accepted' : 'failed',
+          outcome: this.lastSelectionOutcome,
           reversible: 'b',
         })
         return confirmed
       } catch (err) {
+        this.lastSelectionOutcome = 'failed'
         this.lastError = err instanceof Error ? err.message : '切换失败'
         this.syncSelectedFromObserved()
         // 异常也是失败路径：必须和「命令被拒」一样留痕，否则最近活动里会缺一条

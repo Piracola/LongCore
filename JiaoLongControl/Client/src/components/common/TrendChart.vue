@@ -28,8 +28,8 @@ const props = withDefaults(
     series: TrendSeries[]
     /** x 轴时间标签（HH:MM:SS），与每条 series.data 一一对应 */
     times: string[]
-    /** 图表高度（px），默认 200 */
-    height?: number
+    /** 数字按 px 处理，支持随窗口缩放的 CSS 高度 */
+    height?: number | string
     /** 首屏图表跳过视口检测，仅在挂载时读取 */
     eager?: boolean
     /** 曲线下渐变面积；多序列（≥3）重叠时建议关闭 */
@@ -41,6 +41,9 @@ const props = withDefaults(
 )
 const chartRoot = useTemplateRef('chartRoot')
 const visible = props.eager || useFirstVisible(chartRoot)
+const plotHeight = computed(() =>
+  typeof props.height === 'number' ? props.height + 'px' : props.height,
+)
 
 /** 面板内部字号：本组件一律 10–11px，禁止各页面自定字阶 */
 const AXIS_FONT = 10
@@ -245,7 +248,7 @@ const option = computed(() => {
       data: s.data,
       smooth: true,
       smoothMonotone: 'x',
-      showSymbol: false,
+      showSymbol: s.data.length === 1,
       symbol: 'circle',
       symbolSize: 5,
       connectNulls: false,
@@ -278,28 +281,36 @@ const option = computed(() => {
 
 <template>
   <div ref="chartRoot" class="trend-chart">
-    <!-- 活值图例：色点 + 名称 + 最新读数；点按切换显隐 -->
-    <div class="legend-row" role="group" aria-label="序列显隐">
-      <button
-        v-for="item in legendItems"
-        :key="item.key"
-        type="button"
-        class="legend-item"
-        :class="{ off: item.isHidden }"
-        :aria-pressed="!item.isHidden"
-        @click="toggle(item.key)"
-      >
-        <span class="dot" :style="{ background: item.color }" aria-hidden="true"></span>
-        <span class="lbl">{{ item.label }}</span>
-        <span class="val tnum"
-          >{{ item.latest }}<span class="unit">{{ item.unit }}</span></span
+    <div class="trend-header">
+      <slot name="heading" />
+      <!-- 活值图例：色点 + 名称 + 最新读数；点按切换显隐 -->
+      <div class="legend-row" role="group" aria-label="序列显隐">
+        <button
+          v-for="item in legendItems"
+          :key="item.key"
+          type="button"
+          class="legend-item"
+          :class="{ off: item.isHidden }"
+          :aria-pressed="!item.isHidden"
+          @click="toggle(item.key)"
         >
-      </button>
+          <span class="dot" :style="{ background: item.color }" aria-hidden="true"></span>
+          <span class="lbl">{{ item.label }}</span>
+          <span class="val tnum"
+            >{{ item.latest }}<span class="unit">{{ item.unit }}</span></span
+          >
+        </button>
+      </div>
+      <slot name="actions" />
     </div>
-    <div v-if="anyData && visibleSeries.length > 0" :style="{ height: height + 'px' }">
+    <div
+      v-if="anyData && visibleSeries.length > 0"
+      class="trend-plot"
+      :style="{ height: plotHeight }"
+    >
       <VChart v-if="visible" :option="option" autoresize />
     </div>
-    <div v-else class="trend-empty" :style="{ height: height + 'px' }">
+    <div v-else class="trend-empty" :style="{ height: plotHeight }">
       {{ visibleSeries.length === 0 && anyData ? '所有序列已隐藏，点击图例恢复。' : emptyText }}
     </div>
   </div>
@@ -308,6 +319,11 @@ const option = computed(() => {
 <style scoped>
 .trend-chart {
   min-width: 0;
+}
+
+.trend-plot {
+  /* 窗口还原时用容器决定尺寸，避免旧画布撑住网格，导致图表无法缩小。 */
+  contain: size;
 }
 
 .legend-row {

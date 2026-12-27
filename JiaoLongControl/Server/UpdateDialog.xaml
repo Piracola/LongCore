@@ -6,17 +6,17 @@
         Background="{DynamicResource BgBrush}" Foreground="#FFFFFF">
     <Window.Resources>
         <!-- 与 Client Global.scss 深色令牌对齐; 浅色主题在代码后置改 Resources(需 DynamicResource) -->
-        <SolidColorBrush x:Key="BgBrush" Color="#0D0E15"/>
-        <SolidColorBrush x:Key="PanelBrush" Color="#121320"/>
-        <SolidColorBrush x:Key="MutedBrush" Color="#A0AEC0"/>
-        <SolidColorBrush x:Key="LineBrush" Color="#1F2430"/>
-        <SolidColorBrush x:Key="AccentBrush" Color="#3B82F6"/>
-        <SolidColorBrush x:Key="PrimaryBrush" Color="#3B82F6"/>
-        <SolidColorBrush x:Key="SecondaryBrush" Color="#1A1C23"/>
+        <SolidColorBrush x:Key="BgBrush" Color="#26282B"/>
+        <SolidColorBrush x:Key="PanelBrush" Color="#303236"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#C2C6CF"/>
+        <SolidColorBrush x:Key="LineBrush" Color="#52555A"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#8EB2FF"/>
+        <SolidColorBrush x:Key="PrimaryBrush" Color="#2759DF"/>
+        <SolidColorBrush x:Key="SecondaryBrush" Color="#3A3D42"/>
         <Style x:Key="GhostBtn" TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource SecondaryBrush}"/>
-            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource SecondaryBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Height" Value="30"/>
             <Setter Property="Width" Value="90"/>
@@ -45,7 +45,7 @@
             </Setter>
         </Style>
         <Style x:Key="PrimaryBtn" TargetType="Button" BasedOn="{StaticResource GhostBtn}">
-            <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource PrimaryBrush}"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Template">
@@ -113,7 +113,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <Border x:Name="NotesHeader" Background="#17192A" Padding="10,6" CornerRadius="7,7,0,0">
+                <Border x:Name="NotesHeader" Background="{DynamicResource SecondaryBrush}" Padding="10,6" CornerRadius="7,7,0,0">
                     <TextBlock x:Name="TxtNotesHeader" Text="更新日志" FontSize="13" FontWeight="SemiBold" Foreground="#D1D5DB"/>
                 </Border>
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10,8">
@@ -127,7 +127,7 @@
         <StackPanel x:Name="DownloadPanel" Grid.Row="3" Visibility="Collapsed">
             <TextBlock x:Name="TxtDownloadStatus" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,6"/>
             <ProgressBar x:Name="DownloadProgress" Height="6" Margin="0,0,0,8"
-                         Background="#1F2430" Foreground="{DynamicResource AccentBrush}"/>
+                         Background="{DynamicResource LineBrush}" Foreground="{DynamicResource AccentBrush}"/>
             <Button Content="取消下载" Style="{StaticResource GhostBtn}" Width="80" Height="26" HorizontalAlignment="Right"
                     Click="BtnCancelDownload_Click"/>
         </StackPanel>

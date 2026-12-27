@@ -28,8 +28,20 @@ interface BoardRow {
 }
 
 const board = useAppliedFeatures()
+const busy = computed(
+  () => board.loading.value || board.removing.value || board.composite.isBusy.value,
+)
 // 摘要和回读照常更新，明细表首次可见或键盘导航进入看板时才创建。
 const showTable = useFirstVisible(useTemplateRef('tableArea'))
+
+// 概览摘要与明细共用本轮回读，避免再次查询 Windows 计划任务。
+const autoStartLabel = computed(() => {
+  if (board.loading.value) return '读取中'
+  const read = board.observed.value['system.autostart']
+  if (read?.state !== 'ok' || typeof read.value !== 'boolean') return '未确认'
+  return read.value ? '已开启' : '已关闭'
+})
+defineExpose({ autoStartLabel })
 
 const groups = computed(() =>
   groupFeatures().map((group) => ({
@@ -106,7 +118,7 @@ async function onRestoreAll() {
   <section class="board-panel">
     <header class="board-head" @focusin="showTable = true">
       <div class="head-main">
-        <h2>已应用功能</h2>
+        <h2>功能明细与还原</h2>
         <p>
           注册表 {{ board.summary.value.total }} 项 · 意图 = config.yaml 字段，实测 = 桥接回读值；
           不一致即「配置开着、硬件没写进去」。读不到一律显示「不可回读 / 读取失败」，不回退
@@ -121,18 +133,13 @@ async function onRestoreAll() {
         <span class="chip no-write-path">无下发路径 {{ board.summary.value.noWritePath }}</span>
       </div>
       <div class="head-actions">
-        <button
-          type="button"
-          class="btn-refresh"
-          :disabled="board.loading.value || board.removing.value"
-          @click="board.refresh()"
-        >
+        <button type="button" class="btn-refresh" :disabled="busy" @click="board.refresh()">
           {{ board.loading.value ? '读取中…' : '重新读取' }}
         </button>
         <button
           type="button"
           class="btn-restore"
-          :disabled="board.removing.value || board.restorePlan.value.length === 0"
+          :disabled="busy || board.restorePlan.value.length === 0"
           :title="restoreTitle"
           :aria-label="restoreTitle"
           @click="onRestoreAll"
@@ -207,7 +214,7 @@ async function onRestoreAll() {
                   v-if="row.verdict.canRemove"
                   type="button"
                   class="btn-remove"
-                  :disabled="board.removing.value"
+                  :disabled="busy"
                   :title="
                     row.item.removalConfirm === 'command-only'
                       ? '仅命令确认，未确认已恢复（该项没有能证明「已还原」的回读判据）'

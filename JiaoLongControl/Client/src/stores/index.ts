@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { markRaw, type Component } from 'vue'
 import { lazyPage } from '@/components/common/lazyView'
-import { ChartLine, Cpu, Home, Microchip, MonitorCog, Settings } from '@lucide/vue'
+import { Cpu, Fan, Gpu, Home, Microchip, Settings } from '@lucide/vue'
 import HOME_Page from '@/pages/Home.vue'
 import { migratePageId, type PageGroup, type PageId } from '@/stores/pageIds'
 
@@ -57,14 +57,14 @@ const HomeCardType: HomeCardItem[] = [
     id: 'gpu',
     title: 'GPU',
     group: 'perf',
-    icon: markRaw(MonitorCog),
+    icon: markRaw(Gpu),
     ...lazyPage(() => import('@/pages/GPU.vue')),
   },
   {
     id: 'fan-curve',
     title: '风扇曲线',
     group: 'thermal',
-    icon: markRaw(ChartLine),
+    icon: markRaw(Fan),
     ...lazyPage(() => import('@/pages/FanCurveEditor.vue')),
   },
   {

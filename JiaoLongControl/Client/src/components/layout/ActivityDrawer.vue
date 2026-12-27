@@ -57,7 +57,7 @@ function formatTime(at: number): string {
 
 .drawer {
   position: fixed;
-  top: 36px;
+  top: var(--title-height);
   right: 0;
   bottom: 0;
   width: min(360px, 100vw);

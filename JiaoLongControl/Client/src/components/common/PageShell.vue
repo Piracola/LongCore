@@ -3,13 +3,14 @@
 defineProps<{
   title: string
   subtitle?: string
+  hideTitle?: boolean
 }>()
 </script>
 
 <template>
   <div class="page-shell h-full overflow-y-auto no-scrollbar">
     <div class="page-inner">
-      <header class="page-head">
+      <header class="page-head" :class="{ 'sr-only': hideTitle }">
         <h1>{{ title }}</h1>
         <p v-if="subtitle">{{ subtitle }}</p>
       </header>

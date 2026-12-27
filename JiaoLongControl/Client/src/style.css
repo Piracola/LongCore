@@ -42,7 +42,6 @@
     @apply text-ink antialiased overflow-hidden;
     font-family: var(--font-ui);
     min-height: 100vh;
-    /* 近黑哑光纯色: 拆除多层径向光晕与渐变着陆页氛围 */
     background: var(--bg-app);
   }
 }
@@ -91,7 +90,7 @@
   display: none;
 }
 
-/* Arco Slider: 单一冷青强调, 无渐变无 glow。
+/* Arco Slider 使用主题强调色。
  * 轨道压到 5px 视觉高度, 但圆点必须仍然垂直居中对齐:
  * Arco 的 .arco-slider-track 高度 12px(可点区), 轨道本体是 ::before(2px);
  * 圆点 .arco-slider-btn 是 12px 方块 top:0 + translateX(-50%) 定位在圆心线上。
@@ -128,7 +127,7 @@
   box-shadow: none !important;
 }
 
-/* 主操作按钮: 实心冷青 + 近黑字 — 唯一可读主按钮 */
+/* 主操作按钮 */
 .btn-apply {
   display: inline-flex;
   align-items: center;
@@ -234,7 +233,7 @@
   cursor: not-allowed;
 }
 
-/* 分组小标题: 左缘冷青指示条 + 中性字色, 不按功能分彩虹 */
+/* 分组小标题 */
 .section-label {
   margin: 0 0 16px;
   padding-left: 10px;
@@ -246,7 +245,7 @@
   line-height: 1.3;
 }
 
-/* 分段选中态: 实心冷青底 + accent-ink 字, 保证浅/深主题都可读 */
+/* 分段选中态 */
 .seg-selected {
   background: var(--accent) !important;
   color: var(--accent-ink) !important;

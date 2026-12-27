@@ -336,10 +336,10 @@ async function gotoPage(id, theme) {
 await page.goto(url, { waitUntil: 'networkidle' })
 await page.waitForTimeout(1000)
 
-// 侧栏项数：2026-10-06 删掉「风扇」页与整个「灯效」页后应为 6（截图不能自证项数，这里直接数 DOM）
-const navCount = await page.locator('aside[aria-label="主导航"] button.rail-btn').count()
+// 主导航应提供六个独立页面。
+const navCount = await page.locator('nav[aria-label="主导航"] button').count()
 console.log(`nav items: ${navCount}`)
-if (navCount !== 6) throw new Error(`侧栏项数应为 6，实际 ${navCount}`)
+if (navCount !== 6) throw new Error(`导航项数应为 6，实际 ${navCount}`)
 
 // Dark theme captures
 await page.evaluate(() => {

@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { Message } from '@arco-design/web-vue'
+import { ChevronDown, ChevronRight, Cpu, Fan, Power, SlidersHorizontal } from '@lucide/vue'
+import { storeToRefs } from 'pinia'
 import TrendChart from '@/components/common/TrendChart.vue'
+import ThermalPanel from '@/components/common/ThermalPanel.vue'
 import PageShell from '@/components/common/PageShell.vue'
 import AppliedFeaturesBoard from '@/components/common/AppliedFeaturesBoard.vue'
 import useStore, { preloadPage } from '@/stores'
@@ -9,62 +12,38 @@ import { useModeStore, type ModeSelection } from '@/stores/mode'
 import { FIRMWARE_MODE_LABELS, type FirmwareMode } from '@/domain/modes'
 import { useSystemInfoStore } from '@/stores/systemInfo'
 import { useFanStore } from '@/stores/fan'
-import { tempLevel, tempLevelHys, type TempLevel } from '@/utils/temperature'
+import { tempLevel } from '@/utils/temperature'
 import type { TrendSeries } from '@/utils/chart'
-import { storeToRefs } from 'pinia'
-import { Scale, SlidersHorizontal, Volume1, Zap } from '@lucide/vue'
-import { FAN_MAX_RPM, TEMP_HISTORY_INTERVAL_MS } from '@/constants'
+import { TEMP_HISTORY_INTERVAL_MS } from '@/constants'
+import { chartTheme } from '@/theme/theme'
 
 const systemInfoStore = useSystemInfoStore()
-// 四态读数 state（Reading<T>）
-const { cpuTemp: cpuTempReading, fanSpeed: fanSpeedReading } = storeToRefs(systemInfoStore)
-// getter 裸值（number | null；null = error/unavailable）
-const cpuUsageGetter = computed(() => systemInfoStore.cpuUsageValue)
-const gpuUsageGetter = computed(() => systemInfoStore.gpuUtilization)
-const gpuTempGetter = computed(() => systemInfoStore.gpuTemp)
-
-// 四态读数裸值（v4 §7）：null = 该通道 error/unavailable，显示「—」；禁止回退 0
-const cpuTempN = computed(() => cpuTempReading.value.value)
-const gpuTempN = gpuTempGetter
-const cpuUsageN = computed(() => cpuUsageGetter.value)
-const gpuUsageN = computed(() => gpuUsageGetter.value)
-const fanSpeedN = computed(() => fanSpeedReading.value.value)
-const cpuStale = computed(() => cpuTempReading.value.state === 'stale')
-const gpuStale = computed(() => systemInfoStore.gpuDynamic.state === 'stale')
-const fanStale = computed(() => fanSpeedReading.value.state === 'stale')
-
-const cpuTempLevel = ref<TempLevel>(tempLevel(cpuTempN.value ?? 0))
-const gpuTempLevel = ref<TempLevel>(tempLevel(gpuTempN.value ?? 0))
-watch(cpuTempN, (t) => {
-  cpuTempLevel.value = tempLevelHys(t ?? 0, cpuTempLevel.value)
-})
-watch(gpuTempN, (t) => {
-  gpuTempLevel.value = tempLevelHys(t ?? 0, gpuTempLevel.value)
-})
-
-// 模式胶囊 = 预设选择器三分离（v4 §6 + 冲突 A 裁定）：
-// 选中 ≠ 已生效 —— pending 状态显式可感知，失败回滚为观察值，不留虚假激活态。
-// 命名映射（Decision 2026-09-17）：办公=静音 · 游戏=平衡 · 狂飙=高性能。
 const modeStore = useModeStore()
 const fanStore = useFanStore()
 const pageStore = useStore()
+const modeOptions: FirmwareMode[] = ['quiet', 'balance', 'performance']
 
-const modeOptions: Array<{ kind: 'preset'; mode: FirmwareMode; icon: unknown }> = [
-  { kind: 'preset', mode: 'performance', icon: Zap },
-  { kind: 'preset', mode: 'balance', icon: Scale },
-  { kind: 'preset', mode: 'quiet', icon: Volume1 },
-]
+const features = useTemplateRef('features')
+const details = useTemplateRef('details')
+function showDetails() {
+  details.value?.focus({ preventScroll: true })
+  details.value?.scrollIntoView({ block: 'start' })
+}
+
+const fanStatus = computed(() => {
+  const service = fanStore.curveService
+  if (service.state === 'loading') return '读取中'
+  if (service.value === null) return '未确认'
+  const name = service.value ? '应用内曲线' : 'EC 自动温控'
+  return service.state === 'stale' ? name + ' · 过期' : name
+})
 
 function isModeActive(kind: 'preset' | 'custom', mode?: FirmwareMode): boolean | 'pending' {
   // 激活态只认 store 的 activeKind（此前这里另有一套 selected 判定 —— 两套口径迟早跑偏）。
   // 'none' = 冷启动且尚未对齐观察值；!selected 兜底是因为 followFirmware 在还没读到档位时
   // 会把 syncing 置真但不设 selected，此时 activeKind 为 'pending'，直接解引用会崩。
   const active = modeStore.activeKind
-  if (active === 'none' || !modeStore.selected) {
-    // 冷启动兜底：按硬件观察值点亮，避免胶囊全空
-    if (kind === 'custom') return modeStore.customOverride
-    return !modeStore.customOverride && modeStore.observedFirmware === mode
-  }
+  if (active === 'none' || !modeStore.selected) return false
   if (kind === 'custom') {
     if (modeStore.selected.kind !== 'custom') return false
     return active === 'custom' ? true : 'pending'
@@ -96,7 +75,7 @@ onBeforeUnmount(() => {
 async function runSelection(sel: ModeSelection) {
   const ok = await modeStore.select(sel)
   const key = sel.kind === 'custom' ? 'custom' : sel.mode
-  if (ok) {
+  if (ok || (!modeStore.syncing && modeStore.lastSelectionOutcome === 'accepted')) {
     // 成功必须清掉上一次的错误态：否则 3 秒窗口内重试成功会同时挂 active + failed 两个类，
     // 看起来像"切成功了但报错"
     if (failedSelection.value === key) {
@@ -106,6 +85,7 @@ async function runSelection(sel: ModeSelection) {
         failedTimer = null
       }
     }
+    if (!ok) Message.warning(modeStore.lastErrorOr || '命令已接受，回读未确认')
     return
   }
   // 重入（上一次切换仍在途）不是失败：这次点击根本没有下发，给它标 3 秒错误态是假红。
@@ -127,20 +107,6 @@ async function selectPreset(mode: FirmwareMode) {
 async function selectCustom() {
   await runSelection({ kind: 'custom' })
 }
-
-const fanAvailable = computed(
-  () => fanSpeedReading.value.state === 'ok' || fanSpeedReading.value.state === 'stale',
-)
-const maxFanRpm = computed(() => {
-  if (!fanAvailable.value || !fanSpeedN.value) return null
-  return Math.max(fanSpeedN.value.CPUFanSpeed, fanSpeedN.value.GPUFanSpeed)
-})
-
-// 包功耗估算: 无直接传感器时按 CPU/GPU 占用粗估, 标注 est.
-const packagePower = computed(() => {
-  if (cpuUsageN.value === null && gpuUsageN.value === null) return null
-  return Math.round(((cpuUsageN.value ?? 0) / 100) * 45 + ((gpuUsageN.value ?? 0) / 100) * 80)
-})
 
 const { tempHistory } = storeToRefs(systemInfoStore)
 
@@ -181,29 +147,26 @@ onMounted(() => {
   void fanStore.resolveController()
 })
 
-const LEVEL_LABEL: Record<TempLevel, string> = {
-  cool: 'COOL',
-  warm: 'WARM',
-  hot: 'HOT',
-  critical: 'CRIT',
-}
+const tempAxisMax = computed(() =>
+  Math.max(100, historySummary.value.cpuPeak ?? 0, historySummary.value.gpuPeak ?? 0),
+)
 const tempSeries = computed<TrendSeries[]>(() => [
   {
     key: 'cpu',
     label: 'CPU',
-    color: '#60a5fa',
+    color: chartTheme.value.cpu,
     unit: '°C',
     axis: 'left',
-    axisMax: 100,
+    axisMax: tempAxisMax.value,
     data: visibleTempHistory.value.map((s) => s.cpu),
   },
   {
     key: 'gpu',
     label: 'GPU',
-    color: '#34d399',
+    color: chartTheme.value.gpu,
     unit: '°C',
     axis: 'left',
-    axisMax: 100,
+    axisMax: tempAxisMax.value,
     data: visibleTempHistory.value.map((s) => s.gpu),
   },
 ])
@@ -212,635 +175,380 @@ const tempTimes = computed(() => visibleTempHistory.value.map((s) => formatClock
 </script>
 
 <template>
-  <PageShell title="概览" subtitle="查看关键硬件状态，并快速切换性能档位与常用控制。">
-    <div class="home flex flex-col">
-      <!-- 状态条只承载档位选择与硬件观察状态，不重复下方读数 -->
+  <PageShell class="overview" title="概览" hide-title>
+    <div class="home">
       <header class="status-strip">
-        <span class="status-label">性能档位</span>
-        <div class="mode-seg" role="tablist" aria-label="性能模式">
+        <h2>性能模式</h2>
+        <div class="mode-seg" role="group" aria-label="性能模式">
           <button
-            v-for="opt in modeOptions"
-            :key="opt.mode"
-            :class="[
-              'mode-btn',
-              isModeActive('preset', opt.mode) === true ? 'active' : '',
-              isModeActive('preset', opt.mode) === 'pending' ? 'pending' : '',
-              failedSelection === opt.mode ? 'failed' : '',
-            ]"
-            role="tab"
-            :aria-selected="isModeActive('preset', opt.mode) === true"
+            v-for="mode in modeOptions"
+            :key="mode"
+            type="button"
+            class="mode-btn"
+            :class="{
+              active: isModeActive('preset', mode) === true,
+              pending: isModeActive('preset', mode) === 'pending',
+              failed: failedSelection === mode,
+            }"
+            :aria-pressed="isModeActive('preset', mode) === true"
             :disabled="modeStore.syncing"
-            @click="selectPreset(opt.mode)"
+            @click="selectPreset(mode)"
           >
-            <component :is="opt.icon" class="w-3.5 h-3.5 shrink-0" :stroke-width="2" />
-            {{ FIRMWARE_MODE_LABELS[opt.mode] }}
-          </button>
-          <button
-            :class="[
-              'mode-btn',
-              isModeActive('custom') === true ? 'active' : '',
-              isModeActive('custom') === 'pending' ? 'pending' : '',
-              failedSelection === 'custom' ? 'failed' : '',
-            ]"
-            role="tab"
-            title="打开自定义功耗覆盖，具体 SPL/SPPT 在 CPU 页下发"
-            :aria-selected="isModeActive('custom') === true"
-            :disabled="modeStore.syncing"
-            @click="selectCustom"
-          >
-            <component :is="SlidersHorizontal" class="w-3.5 h-3.5 shrink-0" :stroke-width="2" />
-            自定义
+            {{ FIRMWARE_MODE_LABELS[mode] }}
           </button>
         </div>
+        <span class="divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="mode-btn custom"
+          :class="{
+            active: isModeActive('custom') === true,
+            pending: isModeActive('custom') === 'pending',
+            failed: failedSelection === 'custom',
+          }"
+          title="开启自定义功耗覆盖，具体参数在 CPU 页下发"
+          :aria-pressed="isModeActive('custom') === true"
+          :disabled="modeStore.syncing"
+          @click="selectCustom"
+        >
+          <SlidersHorizontal :size="18" /> 自定义
+        </button>
         <div class="mode-observed" role="status" aria-live="polite">
-          <span>硬件观察</span>
-          <strong>{{ modeStore.firmwareLabel || '未读取' }}</strong>
+          <span>固件档位</span>
+          <b>{{ modeStore.firmwareLabel || '未读取' }}</b>
+          <em v-if="modeStore.syncing">确认中</em>
+          <em v-else-if="modeStore.activeKind === 'pending'" class="warn">待确认</em>
           <em v-if="modeStore.customOverride">自定义覆盖</em>
-          <em v-else-if="modeStore.syncing">确认中</em>
           <em v-if="modeStore.observedState === 'stale'" class="warn">读数过期</em>
           <em v-else-if="modeStore.observedState === 'error'" class="warn">档位未知</em>
         </div>
       </header>
 
-      <!-- 内容: 读数机架 -->
-      <div class="content">
-        <div class="readout-grid">
-          <div class="readout">
-            <div class="readout-label">CPU 温度</div>
-            <div class="readout-value tnum" :class="cpuTempN !== null ? cpuTempLevel : ''">
-              <template v-if="cpuTempN !== null"
-                >{{ cpuTempN }}<span class="unit">°C</span></template
-              >
-              <span v-else class="unit">—</span>
-            </div>
-            <div class="readout-sub">
-              <div class="meter" :class="cpuTempN !== null ? cpuTempLevel : ''">
-                <i :style="{ width: cpuTempN !== null ? `${Math.min(cpuTempN, 100)}%` : '0' }" />
-              </div>
-              <span
-                >{{ cpuTempN !== null ? LEVEL_LABEL[cpuTempLevel] : '无数据'
-                }}{{ cpuStale ? ' · 过期' : '' }}</span
-              >
-            </div>
-          </div>
-          <div class="readout">
-            <div class="readout-label">GPU 温度</div>
-            <div class="readout-value tnum" :class="gpuTempN !== null ? gpuTempLevel : ''">
-              <template v-if="gpuTempN !== null"
-                >{{ gpuTempN }}<span class="unit">°C</span></template
-              >
-              <span v-else class="unit">—</span>
-            </div>
-            <div class="readout-sub">
-              <div class="meter" :class="gpuTempN !== null ? gpuTempLevel : ''">
-                <i :style="{ width: gpuTempN !== null ? `${Math.min(gpuTempN, 100)}%` : '0' }" />
-              </div>
-              <span
-                >{{ gpuTempN !== null ? LEVEL_LABEL[gpuTempLevel] : '无数据'
-                }}{{ gpuStale ? ' · 过期' : '' }}</span
-              >
-            </div>
-          </div>
-          <div class="readout">
-            <div class="readout-label">风扇转速</div>
-            <div class="readout-value tnum">
-              <template v-if="maxFanRpm !== null"
-                >{{ maxFanRpm }}<span class="unit">RPM</span></template
-              >
-              <span v-else class="unit">—</span>
-            </div>
-            <div class="readout-sub">
-              <div class="meter">
-                <i
-                  :style="{
-                    width:
-                      maxFanRpm !== null
-                        ? `${Math.min((maxFanRpm / FAN_MAX_RPM) * 100, 100)}%`
-                        : '0',
-                  }"
-                />
-              </div>
-              <span>{{ fanStale ? '过期' : fanStore.controllerLabel }}</span>
-            </div>
-          </div>
-          <div class="readout">
-            <div class="readout-label">封装功耗</div>
-            <div class="readout-value tnum">
-              <template v-if="packagePower !== null"
-                >{{ packagePower }}<span class="unit">W</span></template
-              >
-              <span v-else class="unit">—</span>
-            </div>
-            <div class="readout-sub">
-              <div class="meter">
-                <i
-                  :style="{
-                    width:
-                      packagePower !== null ? `${Math.min((packagePower / 140) * 100, 100)}%` : '0',
-                  }"
-                />
-              </div>
-              <span>估算 · 非传感器</span>
-            </div>
-          </div>
-        </div>
+      <ThermalPanel />
 
-        <div class="lower">
-          <section class="panel fan-panel">
-            <div class="panel-head">
-              <h2>运行与控制</h2>
-              <span class="badge">{{ fanStore.controllerLabel }}</span>
-            </div>
-            <div class="fan-rows">
-              <div class="fan-row">
-                <span class="name">CPU 负载</span>
-                <div class="bar-track">
-                  <i :style="{ width: cpuUsageN !== null ? `${cpuUsageN}%` : '0' }" />
-                </div>
-                <span class="rpm tnum"
-                  >{{ cpuUsageN !== null ? cpuUsageN : '—' }}<span>%</span></span
-                >
-              </div>
-              <div class="fan-row">
-                <span class="name">GPU 负载</span>
-                <div class="bar-track">
-                  <i :style="{ width: gpuUsageN !== null ? `${gpuUsageN}%` : '0' }" />
-                </div>
-                <span class="rpm tnum"
-                  >{{ gpuUsageN !== null ? gpuUsageN : '—' }}<span>%</span></span
-                >
-              </div>
-              <div class="quick-actions">
-                <button
-                  type="button"
-                  @pointerdown="preloadPage('cpu')"
-                  @focus="preloadPage('cpu')"
-                  @click="pageStore.setPage('cpu')"
-                >
-                  调整 CPU 参数
-                </button>
-                <button
-                  type="button"
-                  @pointerdown="preloadPage('fan-curve')"
-                  @focus="preloadPage('fan-curve')"
-                  @click="pageStore.setPage('fan-curve')"
-                >
-                  管理风扇策略
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section class="panel chart-panel">
-            <div class="panel-head">
-              <div>
-                <h2>温度历史</h2>
-                <p>
-                  CPU 峰值 {{ historySummary.cpuPeak ?? '—' }}° · GPU 峰值
-                  {{ historySummary.gpuPeak ?? '—' }}° · 异常样本 {{ historySummary.abnormal }}
-                </p>
-              </div>
-              <div class="history-range" aria-label="温度历史范围">
+      <div class="lower">
+        <section class="panel-card chart-panel">
+          <TrendChart
+            :series="tempSeries"
+            :times="tempTimes"
+            height="100%"
+            eager
+            empty-text="温度历史采样中…"
+          >
+            <template #heading><h2>温度历史</h2></template>
+            <template #actions>
+              <div class="history-range" role="group" aria-label="温度历史范围">
                 <button
                   v-for="option in historyOptions"
                   :key="option.seconds"
                   type="button"
-                  :class="{ active: historyWindowSec === option.seconds }"
+                  :aria-pressed="historyWindowSec === option.seconds"
                   @click="historyWindowSec = option.seconds"
                 >
                   {{ option.label }}
                 </button>
               </div>
+            </template>
+          </TrendChart>
+          <div class="summary">
+            <span>CPU 峰值 {{ historySummary.cpuPeak ?? '—' }}°C</span>
+            <span>GPU 峰值 {{ historySummary.gpuPeak ?? '—' }}°C</span>
+            <span :class="{ warn: historySummary.abnormal }"
+              >异常样本 {{ historySummary.abnormal }}</span
+            >
+          </div>
+        </section>
+
+        <div class="actions">
+          <button
+            class="fan-link"
+            type="button"
+            @pointerdown="preloadPage('fan-curve')"
+            @focus="preloadPage('fan-curve')"
+            @click="pageStore.setPage('fan-curve')"
+          >
+            <Fan />管理风扇策略<ChevronRight />
+          </button>
+          <section class="panel-card highlights">
+            <h2>
+              <button type="button" @click="showDetails">
+                已应用功能 <ChevronDown :size="20" />
+              </button>
+            </h2>
+            <div class="status-row">
+              <Fan />风扇控制 <strong>{{ fanStatus }}</strong>
             </div>
-            <div class="chart-body">
-              <TrendChart
-                :series="tempSeries"
-                :times="tempTimes"
-                :height="240"
-                eager
-                area
-                empty-text="温度历史采样中…"
-              />
+            <div class="status-row">
+              <Power />开机自启 <strong>{{ features?.autoStartLabel ?? '读取中' }}</strong>
             </div>
           </section>
+          <button
+            type="button"
+            class="panel-card cpu-link"
+            @pointerdown="preloadPage('cpu')"
+            @focus="preloadPage('cpu')"
+            @click="pageStore.setPage('cpu')"
+          >
+            <Cpu />调整 CPU 参数<ChevronRight />
+          </button>
         </div>
-
-        <!-- 已应用功能看板：注册表驱动（domain/appliedFeatures.ts），
-             意图（config.yaml）vs 实测（桥接回读）两栏 + 逐项/一键还原 -->
-        <AppliedFeaturesBoard />
       </div>
+    </div>
+    <div ref="details" tabindex="-1" aria-label="已应用功能明细" role="region">
+      <AppliedFeaturesBoard ref="features" />
     </div>
   </PageShell>
 </template>
 
 <style scoped lang="scss">
+.overview {
+  container-type: size;
+}
+
 .home {
-  background: var(--bg-app);
-  gap: 12px;
+  display: grid;
+  min-height: calc(100cqh - 34px);
+  grid-template-rows: auto auto 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(12px, 1.6vh, 20px);
+}
+
+h2 {
+  font-size: clamp(18px, 1.45vw, 23px);
+  font-weight: 700;
+}
+
+button {
+  cursor: pointer;
+  transition: background-color var(--dur-press) var(--ease-out);
+}
+
+.status-strip,
+.mode-seg,
+.mode-btn,
+.mode-observed,
+.history-range,
+.summary {
+  display: flex;
+  align-items: center;
 }
 
 .status-strip {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--hair);
-  background: var(--bg-panel);
-  flex-shrink: 0;
+  gap: clamp(12px, 1.45vw, 24px);
+  padding: 2px 1.5% 4px;
 }
 
-.status-label {
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--weak);
-  font-weight: 600;
-}
-
-.mode-seg {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
+.mode-seg,
+.mode-btn.custom,
+.history-range {
   background: var(--bg-inset);
   border: 1px solid var(--hair);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
 }
 
 .mode-btn {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-
-.mode-btn:hover {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.mode-btn.active {
-  color: var(--accent-ink);
-  background: var(--accent);
+  justify-content: center;
+  height: clamp(36px, 4.8vh, 46px);
+  min-width: clamp(88px, 10vw, 155px);
+  font-size: clamp(16px, 1.28vw, 20px);
   font-weight: 600;
+  border-radius: var(--radius-lg);
 }
 
-/* pending = 已选未确认（命令在途或未回读到一致观察值）：不冒充已生效（v4 第一性原则 1） */
-.mode-btn.pending {
+.divider {
+  height: 26px;
+  width: 1px;
+  background: var(--hair-strong);
+}
+
+.mode-btn.custom {
+  gap: 10px;
+  box-sizing: content-box;
   color: var(--muted);
-  background: var(--bg-inset);
-  box-shadow: inset 0 0 0 1px var(--hair-strong);
 }
 
-/* failed = 切换被拒/未确认：显式 3 秒错误态，避免"静默弹回原档" */
+.mode-btn:hover,
+.history-range button:hover {
+  background: var(--color-overlay-strong);
+}
+
+.mode-btn.active,
+.history-range button[aria-pressed='true'],
+.fan-link {
+  background: var(--action-blue);
+  color: white;
+}
+
+.mode-btn.pending {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  color: var(--accent);
+}
+
 .mode-btn.failed {
   color: var(--temp-critical);
+  background: var(--temp-critical-bg);
   box-shadow: inset 0 0 0 1px var(--temp-critical);
 }
 
 .mode-btn:disabled {
-  opacity: 0.6;
   cursor: wait;
+  opacity: 0.72;
 }
 
 .mode-observed {
-  display: flex;
-  align-items: center;
   margin-left: auto;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--weak);
-
-  strong {
-    color: var(--ink);
-    font-weight: 600;
-  }
-
-  em.warn {
-    color: var(--temp-hot);
-  }
-
+  font-size: 14px;
+  color: var(--muted);
+  gap: 10px;
   em {
     font-style: normal;
-    color: var(--accent);
-    background: var(--accent-dim);
-    border-radius: var(--radius-sm);
-    padding: 2px 6px;
+  }
+  b {
+    color: var(--ink);
   }
 }
 
-.content {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-}
-
-.readout-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  background: var(--bg-panel);
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.readout {
-  padding: 16px 18px 14px;
-  border-right: 1px solid var(--hair);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-
-  &:last-child {
-    border-right: 0;
-  }
-}
-
-.readout-label {
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--weak);
-  font-weight: 600;
-}
-
-.readout-value {
-  font-size: 36px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--ink);
-  letter-spacing: -0.02em;
-
-  .unit {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--weak);
-    margin-left: 4px;
-    letter-spacing: 0;
-  }
-
-  &.cool {
-    color: var(--temp-cool);
-  }
-
-  &.warm {
-    color: var(--temp-warm);
-  }
-
-  &.hot {
-    color: var(--temp-hot);
-  }
-
-  &.critical {
-    color: var(--temp-critical);
-  }
-}
-
-.readout-sub {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.meter {
-  flex: 1;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 2px;
-  overflow: hidden;
-
-  > i {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    border-radius: 2px;
-  }
-
-  &.cool > i {
-    background: var(--temp-cool);
-  }
-
-  &.warm > i {
-    background: var(--temp-warm);
-  }
-
-  &.hot > i {
-    background: var(--temp-hot);
-  }
-
-  &.critical > i {
-    background: var(--temp-critical);
-  }
+.warn {
+  color: var(--temp-hot);
 }
 
 .lower {
   display: grid;
-  grid-template-columns: 1fr 1.2fr;
-  grid-template-rows: minmax(340px, auto);
-  gap: 12px;
-  min-height: 280px;
-}
-
-.panel {
-  background: var(--bg-panel);
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-md);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--hair);
-
-  h2 {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 650;
-    letter-spacing: 0.02em;
-    color: var(--ink);
-  }
-
-  p {
-    margin: 4px 0 0;
-    font-size: 11px;
-    color: var(--weak);
-    letter-spacing: 0;
-    text-transform: none;
-  }
-
-  .badge {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--accent);
-    background: var(--accent-dim);
-    padding: 2px 6px;
-    border-radius: 3px;
-  }
-}
-
-.fan-panel {
-  grid-column: 1;
-  grid-row: 1;
+  grid-template-columns: minmax(0, 2.3fr) minmax(300px, 1fr);
+  gap: 16px;
 }
 
 .chart-panel {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.fan-row {
   display: grid;
-  grid-template-columns: 72px 1fr 78px;
+  grid-template-rows: 1fr auto;
+  padding: 14px 18px 10px;
+  min-width: 0;
+}
+
+.chart-panel :deep(.trend-header) {
+  display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 11px 14px;
-  border-bottom: 1px solid var(--hair);
-
-  .name {
-    font-size: 12px;
-    color: var(--muted);
-  }
-
-  .rpm {
-    font-size: 14px;
-    font-weight: 600;
-    text-align: right;
-
-    span {
-      font-size: 10px;
-      color: var(--weak);
-      font-weight: 400;
-      margin-left: 2px;
-    }
-  }
+  flex-wrap: wrap;
+  gap: 10px 20px;
 }
 
-.quick-actions {
-  display: flex;
-  gap: 8px;
-  padding: 14px;
-
-  button {
-    flex: 1;
-    height: 32px;
-    border: 1px solid var(--hair-strong);
-    border-radius: var(--radius-md);
-    color: var(--muted);
-    font-size: 11px;
-    transition:
-      color var(--dur-fast) var(--ease-out),
-      background-color var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out);
-
-    &:hover,
-    &:focus-visible {
-      color: var(--accent);
-      border-color: var(--accent-line);
-      background: var(--accent-dim);
-    }
-  }
-}
-
-.history-range {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--hair);
+.history-range button {
+  min-height: 32px;
+  padding: 0 clamp(13px, 1.24vw, 20px);
+  font-size: 14px;
+  font-weight: 600;
   border-radius: var(--radius-md);
-  background: var(--bg-inset);
+}
 
-  button {
-    height: 24px;
-    padding: 0 8px;
-    border-radius: var(--radius-sm);
-    color: var(--weak);
-    font-size: 10px;
+.chart-panel :deep(.legend-row) {
+  margin: 0 0 0 auto;
+}
 
-    &.active {
-      color: var(--accent-ink);
-      background: var(--accent);
+.chart-panel :deep(.legend-item) {
+  .dot {
+    width: 24px;
+    height: 4px;
+    border-radius: 3px;
+  }
+  .lbl {
+    color: var(--ink);
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .val {
+    display: none;
+  }
+}
+
+.chart-panel :deep(.trend-chart) {
+  display: grid;
+  grid-template-rows: auto minmax(165px, 1fr);
+  gap: 12px;
+}
+
+.summary {
+  gap: 24px;
+  padding: 4px 0 0 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.actions {
+  display: grid;
+  grid-template-rows: 1.2fr 3.4fr 1fr;
+  gap: 12px;
+  font-weight: 600;
+  font-size: clamp(15px, 1.16vw, 18px);
+}
+
+.actions button,
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-inline: 22px;
+  width: 100%;
+  border-radius: var(--radius-lg);
+  svg {
+    width: 1.25em;
+    height: 1.25em;
+  }
+  > :last-child {
+    margin-left: auto;
+  }
+}
+
+.fan-link {
+  font-size: clamp(17px, 1.3vw, 21px);
+  &:hover {
+    filter: brightness(1.1);
+  }
+}
+
+.highlights {
+  display: grid;
+  grid-template-rows: 1.1fr 1fr 1fr;
+  padding-inline: 22px;
+  h2 button {
+    padding: 0;
+    height: 100%;
+    &:hover {
+      color: var(--accent);
     }
   }
 }
 
-.bar-track {
-  height: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  border-radius: 2px;
-  overflow: hidden;
-
-  > i {
-    display: block;
-    height: 100%;
-    background: linear-gradient(90deg, rgba(34, 211, 238, 0.35), var(--accent));
-  }
-}
-
-.noise-line {
-  margin-top: auto;
-  padding: 12px 14px;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+.status-row {
   border-top: 1px solid var(--hair);
-  background: var(--bg-inset);
-
-  .num {
-    font-size: 22px;
+  border-radius: 0;
+  font-weight: 500;
+  padding: 0;
+  strong {
+    color: var(--accent);
     font-weight: 600;
-    color: var(--ink);
-  }
-
-  .unit {
-    font-size: 11px;
-    color: var(--weak);
-  }
-
-  .lbl {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--muted);
   }
 }
 
-.chart-body {
-  flex: 1;
-  padding: 8px 12px 10px;
-  min-height: 160px;
+.cpu-link:hover {
+  background: var(--accent-dim);
 }
 
-.echarts {
-  width: 100%;
-  height: 100%;
+@media (max-width: 1080px) {
+  .mode-observed {
+    flex-wrap: wrap;
+  }
 }
 
-[data-theme='light'] .bar-track {
-  background: rgba(13, 14, 21, 0.06);
-}
-
-[data-theme='light'] .meter {
-  background: rgba(13, 14, 21, 0.06);
-}
-
-[data-theme='light'] .mode-btn:hover {
-  background: rgba(13, 14, 21, 0.04);
+@media (max-width: 860px) {
+  .lower {
+    grid-template-columns: 1fr;
+  }
+  .status-strip {
+    flex-wrap: wrap;
+  }
+  .actions {
+    min-height: 260px;
+  }
 }
 </style>

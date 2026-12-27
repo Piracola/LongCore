@@ -236,6 +236,7 @@ describe('模式三分离 store', () => {
     expect(await store.select({ kind: 'preset', mode: 'quiet' })).toBe(false)
     expect(store.syncing).toBe(false)
     expect(store.lastError).toBe('桥接超时')
+    expect(store.lastSelectionOutcome).toBe('failed')
     expect(store.selected).toEqual({ kind: 'preset', mode: 'balance' })
     expect(useActivityStore().recent[0]?.outcome).toBe('failed')
   })
@@ -257,6 +258,7 @@ describe('模式三分离 store', () => {
     mocks.get.mockResolvedValue(fail('WMI 超时'))
     expect(await store.select({ kind: 'custom' })).toBe(false)
     expect(store.lastError).not.toBeNull()
+    expect(store.lastSelectionOutcome).toBe('accepted')
     expect(useActivityStore().recent[0]?.outcome).toBe('accepted')
   })
 

@@ -16,22 +16,26 @@ export const chartTheme = computed(() =>
   resolvedTheme.value === 'light'
     ? {
         legend: '#5a6478',
-        axis: '#8a93a5',
+        axis: '#535968',
+        cpu: '#133ed2',
+        gpu: '#e3590a',
         line: 'rgba(13, 14, 21, 0.16)',
         band: ['rgba(13, 14, 21, 0.035)', 'transparent'] as [string, string],
         label: '#1a1b26',
-        cross: 'rgba(8, 145, 178, 0.9)',
+        cross: 'rgba(19, 62, 210, 0.85)',
         tooltipBg: 'rgba(255, 255, 255, 0.94)',
         tooltipBorder: 'rgba(13, 14, 21, 0.12)',
       }
     : {
         legend: '#A0AEC0',
-        axis: '#8B93A7',
+        axis: '#c2c6cf',
+        cpu: '#82aaff',
+        gpu: '#ff984c',
         line: 'rgba(255, 255, 255, 0.14)',
         band: ['rgba(255, 255, 255, 0.04)', 'transparent'] as [string, string],
         label: '#FFFFFF',
-        cross: 'rgba(34, 211, 238, 0.95)',
-        tooltipBg: 'rgba(16, 18, 26, 0.94)',
+        cross: 'rgba(142, 178, 255, 0.95)',
+        tooltipBg: 'rgba(48, 50, 54, 0.96)',
         tooltipBorder: 'rgba(255, 255, 255, 0.12)',
       },
 )

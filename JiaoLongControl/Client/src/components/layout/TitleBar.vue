@@ -15,9 +15,13 @@ function handleMouseDown(e: MouseEvent) {
 <template>
   <div class="title-bar">
     <div class="drag-region" @mousedown="handleMouseDown">
-      <div class="mark" aria-hidden="true">LC</div>
+      <svg class="mark" viewBox="0 0 44 24" fill="currentColor" aria-hidden="true">
+        <path
+          d="M6 1h8L9 17h10l-2 6H1a1 1 0 0 1-1-1zM28 1h16l-2 6H31l-3 10h11l-2 6H22q-4 0-3-4l4-14q1-4 5-4Z"
+        />
+      </svg>
       <span class="title">LongCore</span>
-      <span class="sub">蛟龙 16 Pro · 硬件控制台</span>
+      <span class="sub">蛟龙 16 Pro 硬件控制中心</span>
     </div>
     <div class="window-actions">
       <button
@@ -33,7 +37,7 @@ function handleMouseDown(e: MouseEvent) {
         <icon-minus />
       </button>
       <button class="action-btn" aria-label="最大化或还原" @click="Window.Maximize()">
-        <icon-fullscreen />
+        <span class="maximize" />
       </button>
       <button class="action-btn close" aria-label="关闭" @click="Window.Close()">
         <icon-close />
@@ -47,11 +51,10 @@ function handleMouseDown(e: MouseEvent) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  height: 36px;
+  height: var(--title-height);
   flex-shrink: 0;
   user-select: none;
   background: var(--bg-app);
-  border-bottom: 1px solid var(--hair);
 
   .drag-region {
     flex: 1;
@@ -59,35 +62,30 @@ function handleMouseDown(e: MouseEvent) {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding-left: 14px;
+    padding-left: 22px;
     -webkit-app-region: drag;
 
     .mark {
-      width: 18px;
-      height: 18px;
-      border-radius: 3px;
-      background: var(--accent-dim);
-      border: 1px solid var(--accent-line);
-      display: grid;
-      place-items: center;
+      width: 36px;
+      height: 20px;
       color: var(--accent);
-      font-size: 9px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
       flex-shrink: 0;
     }
 
     .title {
       color: var(--ink);
-      font-size: 12px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
+      font-size: 20px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
     }
 
     .sub {
-      color: var(--weak);
-      font-size: 11px;
-      font-weight: 400;
+      margin-left: 9px;
+      border-left: 1px solid var(--hair-strong);
+      padding-left: 18px;
+      color: var(--ink);
+      font-size: 16px;
+      font-weight: 600;
     }
   }
 
@@ -97,22 +95,29 @@ function handleMouseDown(e: MouseEvent) {
     height: 100%;
     -webkit-app-region: no-drag;
 
+    .maximize {
+      width: 12px;
+      height: 12px;
+      border: 1.5px solid currentColor;
+      border-radius: 2px;
+    }
+
     .action-btn {
       display: flex;
       align-items: center;
       justify-content: center;
       height: 100%;
-      width: 42px;
+      width: 52px;
       padding: 0;
       border: 0;
       background: transparent;
-      color: var(--muted);
-      font-size: 13px;
+      color: var(--ink);
+      font-size: 16px;
       cursor: pointer;
       transition: background-color var(--dur-press) var(--ease-out);
 
       &:hover {
-        background-color: rgba(255, 255, 255, 0.05);
+        background-color: var(--color-overlay-strong);
         color: var(--ink);
       }
 
@@ -130,16 +135,6 @@ function handleMouseDown(e: MouseEvent) {
         color: white;
       }
     }
-  }
-}
-
-[data-theme='light'] .title-bar {
-  .sub {
-    color: var(--weak);
-  }
-
-  .window-actions .action-btn:hover {
-    background-color: rgba(13, 14, 21, 0.05);
   }
 }
 </style>

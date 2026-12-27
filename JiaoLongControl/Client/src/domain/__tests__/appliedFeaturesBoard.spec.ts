@@ -176,6 +176,19 @@ function rowOf(wrapper: VueWrapper, name: string) {
 }
 
 describe('已应用功能看板', () => {
+  it('移除偏移后，核心和显存行共享同一份独立复核读数', async () => {
+    const wrapper = mountBoard()
+    await flushPromises()
+    shouldFail = (ns, method) => ns === 'NvidiaGpu' && method === 'GetClockOffsets'
+    await rowOf(wrapper, '核心频率偏移').get('.btn-remove').trigger('click')
+    await flushPromises()
+    expect(hostCalls.filter((name) => name === 'NvidiaGpu.GetClockOffsets')).toHaveLength(2)
+    for (const name of ['核心频率偏移', '显存频率偏移']) {
+      expect(rowOf(wrapper, name).get('.status').text()).toContain('读取失败')
+    }
+    wrapper.unmount()
+  })
+
   it('屏外先回读并显示摘要，键盘进入看板时能直接访问明细', async () => {
     vi.stubGlobal(
       'IntersectionObserver',

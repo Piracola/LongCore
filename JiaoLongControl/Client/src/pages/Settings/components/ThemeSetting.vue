@@ -29,13 +29,14 @@ function select(mode: ThemeMode) {
 <template>
   <setting-card-component
     title="界面主题"
-    description="选择软件界面配色：白色主题、深色主题，或跟随 Windows 系统深浅色模式自动切换（默认），切换后立即生效。"
+    description="选择白色或深灰色背景，也可以跟随 Windows 系统主题。切换后立即生效。"
   >
     <template #extra>
       <div class="flex items-center gap-1 p-1 rounded-xl bg-ink/[0.04] border border-ink/[0.06]">
         <button
           v-for="opt in options"
           :key="opt.value"
+          :aria-pressed="current === opt.value"
           class="theme-opt px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
           :class="current === opt.value ? 'seg-selected' : 'text-muted hover:text-ink'"
           @click="select(opt.value)"

@@ -236,8 +236,9 @@ export const useSystemInfoStore = defineStore('systemInfo', {
     snapshotTemps() {
       this.tempHistory.push({
         at: Date.now(),
-        cpu: this.cpuTemp.value,
-        gpu: this.gpuDynamic.value?.GpuTemperature ?? null,
+        cpu: this.cpuTemp.state === 'ok' ? this.cpuTemp.value : null,
+        gpu:
+          this.gpuDynamic.state === 'ok' ? (this.gpuDynamic.value?.GpuTemperature ?? null) : null,
       })
       if (this.tempHistory.length > TEMP_HISTORY_CAP) {
         this.tempHistory.splice(0, this.tempHistory.length - TEMP_HISTORY_CAP)
