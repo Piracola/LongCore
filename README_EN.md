@@ -1,152 +1,94 @@
-<h1 align="center">LongCore</h1>
+<h1 align="center">
+  <img src="JiaoLongControl/Client/src/assets/app-icon.png" width="32" height="32" alt=""> LongCore
+</h1>
 
 <p align="center">
-  <strong>Hardware Control Center for the MECHREVO Jiaolong 16 Pro (2023)</strong><br>
-  <em>Independent fork of JiaolongControl — UI redesigned, hardened, re-versioned at 0.1.0</em>
+  <strong>Hardware controls for the MECHREVO Jiaolong 16 Pro (2023)</strong><br>
+  Monitor CPU and GPU temperatures and load, switch performance modes, and set a separate curve for each fan.
 </p>
 
 <p align="center">
-  <img src="Doc/Main.png" alt="Main window" width="800" />
+  <a href="https://github.com/Piracola/LongCore/releases">Download for Windows</a> ·
+  <a href="docs/SUPPORTED_HARDWARE.md">Supported hardware</a> ·
+  <a href="docs/KNOWN_ISSUES.md">Known issues</a> ·
+  <a href="https://qm.qq.com/q/4ase4LoAJi">QQ group</a> ·
+  <a href="README.md">简体中文</a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.4-blue" alt="Version">
-  <img src="https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet" alt=".NET">
-  <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+    <img src="docs/screenshots/overview-light.png" alt="Overview with CPU fan speed on the left, GPU fan speed on the right, temperatures in the middle and two minutes of temperature history below">
+  </picture>
+  <br><sub>Screenshots use simulated readings and example settings. If your installer has an older interface, <a href="#build-from-source">build the current version from source</a>.</sub>
 </p>
 
----
+## Install and open LongCore
 
-LongCore is a Windows desktop control center (WPF + WebView2 + Vue 3) for laptops of the
-MECHREVO Jiaolong (Ryzen 7945HX + RTX 4060) family. It talks to the embedded controller (EC)
-and ACPI/WMI layer directly, and adds safety guardrails on top of what the stock console offers.
+The only tested configuration is the **Jiaolong 16 Pro with an MRID6 board, Ryzen 9 7945HX and RTX 4060 Laptop GPU**. LongCore writes directly to hardware. Incorrect settings can cause overheating, crashes or hardware damage. Check your [model and BIOS](docs/SUPPORTED_HARDWARE.md) and read the [disclaimer](docs/DISCLAIMER.md) before use.
 
-> **This is an independent fork.** It is not affiliated with or endorsed by MECHREVO.
-> Versioning restarts at 0.1.0 and does not follow the upstream 10.x line.
-> 中文说明见 [README.md](README.md) · 机型声明 [SUPPORTED_HARDWARE.md](docs/SUPPORTED_HARDWARE.md) ·
-> 免责声明 [DISCLAIMER.md](docs/DISCLAIMER.md) · 已知问题 [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)
+On **Windows 10 or 11 x64**, download `LongCore-<version>-setup.exe` from [Releases](https://github.com/Piracola/LongCore/releases) and approve the administrator prompt. LongCore requires the .NET 10 Desktop Runtime and Microsoft Edge WebView2 Runtime. Closing the window leaves LongCore in the system tray. Double-click the tray icon to reopen it or right-click and choose **退出** to quit.
 
-## Features
+Start on **Overview (概览)**. Blue marks the CPU and orange marks the GPU. Choose Office (办公), Gaming (游戏) or Beast (狂飙), then check the firmware mode (固件档位) at the top right. Custom (自定义) applies the power settings saved on the CPU page, including any nonzero all-core Curve Optimizer offset.
 
-### CPU
+## Adjust fan speed
 
-- Power limits — SPL / SPPT, AC/DC split, max frequency, turbo toggle
-- Temperature wall — 60 °C to 105 °C
-- Ryzen SMU: Curve Optimizer (all-core / per-core), PBO scalar, clocks & voltage
+Fan curves work in all three firmware modes. On Overview, select **编辑风扇曲线** and choose the CPU or GPU curve. The horizontal axis shows temperature and the vertical axis shows target RPM. Drag a point to change the speed or focus it and press Enter to type a value. Edits save automatically.
 
-### GPU
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/fan-curve-dark.png">
+    <img src="docs/screenshots/fan-curve-light.png" alt="CPU fan curve with in-app control and the noise cap switched off. The laptop’s embedded controller still manages the fans.">
+  </picture>
+</p>
 
-- NVIDIA overclock (core/memory offset) via NVAPI
-- Discrete-only / Hybrid graphics mode switching (requires reboot)
+The header above reads **EC 自动温控**. The laptop’s embedded controller (EC) still manages the fans. Turn on **应用内曲线** to let LongCore use your curves. Fans speed up quickly as temperatures rise and slow down gradually as they fall.
 
-### Fan
+The noise cap (**噪音封顶**) enables in-app fan curves and custom power settings, then limits both fans’ maximum RPM. The CPU slows down at the temperature limit, which can reduce frame rates. Selecting a firmware preset turns off the active cap. If **启动时自动应用** is on, LongCore restores the cap at the next launch.
 
-- Custom fan curves (separate CPU/GPU or merged), unit = 100 RPM per step
-- Smart auto-fan with dual temperature trackers (fast attack, slow release) and a
-  temperature-domain hysteresis band, so fan speed does not chase 1 °C sensor jitter
-- **EC write guardrails** — address whitelist, redundant-write throttling, and a
-  crash watchdog that restores automatic fan control after an abnormal exit
-- Manual speed range 1500–5800 RPM, sharing one source of truth with the driver guardrail
+**恢复默认曲线** only resets the two curves. To return control to the laptop, select **交还 EC 温控** and confirm. This stops in-app fan control, turns off the noise cap and prevents LongCore from restoring the cap at startup.
 
-> **Relationship to the EC firmware (important)**: under the three firmware presets
-> (Office / Gaming / Beast) the EC's own thermal table keeps the fans very low at light load
-> and only steps up near the temperature wall (95 °C by default) — its shape cannot be changed
-> from software. **The in-app curve takeover therefore works in all three presets too**, and the
-> toggle lives on the fan-curve page; switching to "Custom" first is not required. Once taken
-> over, the `0xB20` manual mask is set and the EC's own thermal control is bypassed, so the
-> fallbacks become `ThermalWatchdog` (forces 5800 RPM at 98 °C for 10 s) and `EcGuard`
-> (restores EC auto control on the next launch after a crash). Turning the curve toggle off,
-> or applying a manual speed, hands control back to the EC.
+## Check what took effect
 
-### Logging
+On Overview, open **功能明细与还原** (details and restore), click **重新读取** to refresh, then check **只看需核对项** to see what needs attention. In this example, the saved CPU frequency limit is 5000 MHz but Windows still reports a limit of 5400 MHz.
 
-- **Adjustable in Settings** (applied on save): verbosity, whether to log individual hardware
-  reads, and the write interval. Warnings and errors are always written immediately.
-- **Quieter by default**: only temperature control, protective actions and errors are logged,
-  so log files are roughly one hundredth of their former size. Switch to "Detailed" temporarily
-  when reporting a problem.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/feature-details-dark.png">
+    <img src="docs/screenshots/feature-details-light.png" alt="Two CPU settings need attention, the maximum frequency and the boost restriction. The batch restore button still shows four items.">
+  </picture>
+</p>
 
-### Performance modes & hotkeys
+A saved value (已保存) records your preference. If a command was accepted but the result could not be verified, LongCore shows 生效未确认. A dash (—) means no reading is available.
 
-- Four-state pill switch: Performance / Balance / Quiet / Custom (custom SPL/SPPT overlay)
-- Windows power plan follows the selected mode (configurable, via `powercfg`)
-- **Fn hotkey takeover** — the chassis performance key cycles modes and shows an on-screen
-  display; other Fn keys keep firmware default behavior (configurable)
+Use **还原** on a row to restore that item. **Filters only change what you see.** In the screenshot, two rows are visible and batch restore (批量还原) still covers four items. Review the list of affected and skipped items before confirming.
 
-### UI
+## Other controls
 
-- Redesigned single-line status banner with inline mode pills (background video removed)
-- Temperature semantic color scale: ≤70 °C blue → 70–80 °C cyan → 80–90 °C orange → >90 °C red
-- Lucide line-icon set, design tokens, dark/light themes synchronized into Arco Design
+| Screenshot | Controls | How to apply it |
+| --- | --- | --- |
+| [CPU](docs/screenshots/cpu-light.png) | Sustained power (SPL), short-term power (SPPT), temperature and frequency limits | Select 应用 CPU 设置 for custom power or 跟随固件档位 to resume firmware control. |
+| [GPU](docs/screenshots/gpu-dark.png) | Core and memory clock locks | Select 应用 GPU 设置 and check the live clocks. Select 解除锁频 to remove the locks. |
+| [SMU](docs/screenshots/smu-light.png) | Ryzen Curve Optimizer offsets for all cores or individual cores, temperature, power and current limits | Install PawnIO via 系统 → 外观与硬件 → 打开 PawnIO 官网 and restart LongCore. Apply each group separately. |
+| [System (系统)](docs/screenshots/settings-dark.png) | Theme, lid logo light, graphics output, Fn key and Windows power plan integration | The 独显直连 switch shows the requested graphics mode. Restart the computer for the change to take effect. |
 
-## Supported hardware
+Under **系统 → 启动与自动应用**, 开机自启 starts LongCore at Windows sign-in. You can separately choose whether to apply fan curves, CPU settings, GPU clock locks and the all-core offset at launch.
 
-| Component | Tested                                                   |
-| --------- | -------------------------------------------------------- |
-| Model     | MECHREVO Jiaolong 16 Pro 2023 (MRID6), BIOS MRID6_23_V33 |
-| CPU       | AMD Ryzen 9 7945HX                                       |
-| GPU       | NVIDIA RTX 4060 (laptop)                                 |
-| EC        | Chip ID 0x55 family, index protocol at ports 0x4E/0x4F   |
+Use **风扇与过温保护** to tune fan response. Thermal protection temporarily disables CPU boost and leaves the fan policy in place. With custom power active, it also lowers the CPU temperature limit to the recovery threshold if the limit exceeds that threshold.
 
-Other Jiaolong 16 Pro [2023] variants are _expected_ to work but are untested.
-The WMI interface is model-specific (`MICommonInterface.InstanceName='ACPI\PNP0C14\MIFS_0'`);
-on unsupported machines the app starts with monitoring degraded and hardware writes disabled.
-See [SUPPORTED_HARDWARE.md](docs/SUPPORTED_HARDWARE.md) before use.
+For troubleshooting, open **系统 → 日志**, select 详细 and enable 记录硬件读数 to log each hardware reading. Turn this off afterwards to keep log files small.
 
 ## Build from source
 
-Prerequisites: .NET 10 SDK (Windows), Node.js 24.15+ (see Client/.nvmrc), Windows x64. Administrator is required at runtime.
+Install the .NET 10 SDK and the [Node.js version specified in .nvmrc](JiaoLongControl/Client/.nvmrc) on Windows x64. Run these commands from the repository root in PowerShell.
 
-```bat
-:: Frontend (vue-tsc + vite) — outputs to bin\publish\WebRoot
-cd JiaoLongControl\Client && npm ci && npm run build
-
-:: Backend
-cd ..\..
-dotnet build JiaoLongControl\JiaoLongControl.csproj -c Release
-
-:: Protocol regression tests (golden samples captured from real hardware)
-dotnet run --project ProtocolCodecTest\ProtocolCodecTest.csproj -c Release
+```powershell
+.\build.ps1 -Full       # Build the frontend, publish the desktop app and run protocol tests
+.\build.ps1 -Installer  # Optional packaging step using the existing build. Requires Inno Setup 6
 ```
 
-CI runs the same checks on GitHub Actions (`.github/workflows/ci.yml`).
+The app is at `bin\publish\LongCore.exe` and the installer goes to `installer\Output\`. For [Vue frontend](JiaoLongControl/Client/) development, run `npm ci` and `npm run dev` in `JiaoLongControl/Client`. The [WPF host](JiaoLongControl/Server/) provides hardware access through WebView2.
 
-> **Run frontend commands from `JiaoLongControl/Client`** — the repo root has no `package.json`.
-> Full development conventions: [AGENTS.md](AGENTS.md).
+[Development guide](AGENTS.md) · [UI guidelines](DESIGN.md) · [Hardware protocols and test data](research/docs/00_索引.md) (in Chinese)
 
-### Repository layout
-
-This is a **single git root** holding both the app and the research layer:
-
-| Path                              | Contents                                                                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `JiaoLongControl/Client/`         | Vue 3 frontend (Vite + Arco + ECharts + Pinia)                                                          |
-| `JiaoLongControl/Server/`         | .NET WPF host (WebView2 bridge / WMI / EC / SMU)                                                        |
-| `installer/`                      | Inno Setup packaging scripts                                                                            |
-| [`research/`](research/README.md) | **Protocol research layer**: reverse-engineering, hardware probe data, upstream audit, decision records |
-
-The research layer was formerly a separate repository; it was merged here in 2026-09 with **full history preserved**.
-
-## Installer
-
-```bat
-:: Requires Inno Setup 6 (iscc on PATH)
-installer\build-installer.cmd
-:: → installer\Output\LongCore-0.1.4-setup.exe
-```
-
-## Architecture notes
-
-- **Frontend** Vue 3 + Arco Design + Tailwind 4 + ECharts, loaded into WebView2 from `WebRoot/`
-- **Bridge** COM-visible controllers exposed to JS via `window.chrome.webview.hostObjects.bridge`
-- **Protocol** `MICommonInterface` WMI method (32-byte request frames, 30-byte responses with
-  `00 80` header and command-code echo — validated on every call, one retry on mismatch)
-- **EC access** signed vendor driver (`JiaoLongDriver64.sys`) for fan control;
-  PawnIO-signed blobs for AMD SMU / NVIDIA telemetry
-- **Docs** reverse-engineering notes and the full WMI protocol live in [../docs](../docs) (Chinese)
-
-## License
-
-MIT — inherited from upstream. Vendor driver binaries (`JiaoLongDriver64.*`, PawnIO `*.bin`)
-remain the property of their respective owners; see `Drivers/PawnIO/PawnIO.LICENSE.txt`.
+LongCore is an independent community fork of [JiaolongControl](https://github.com/GaoXanSheng/JiaolongControl) with its own releases starting at 0.1.0. It has no affiliation with MECHREVO. The source is licensed under [MIT](LICENSE.md) © 2025 GaoXanSheng. Third-party drivers and binaries belong to their respective owners.

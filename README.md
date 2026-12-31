@@ -1,153 +1,94 @@
-<h1 align="center">LongCore</h1>
+<h1 align="center">
+  <img src="JiaoLongControl/Client/src/assets/app-icon.png" width="32" height="32" alt=""> LongCore
+</h1>
 
 <p align="center">
-  <strong>蛟龙 16 PRO 笔记本硬件控制中心</strong><br>
-  <em>基于 7945HX + RTX 4060 版本开发，理论兼容其他 16 PRO [2023] 版本</em>
-</p>
-
-> [!IMPORTANT]
-> **本仓库是 JiaolongControl 的独立 fork（LongCore）**：UI 重设计、EC 直写安全护栏、
-> Fn 热键接管、电源计划联动，版本自 0.1.0 独立起版（与上游 10.x 脱钩）。
-> 机型声明见 [docs/SUPPORTED_HARDWARE.md](docs/SUPPORTED_HARDWARE.md) ·
-> [免责声明](docs/DISCLAIMER.md) · [已知问题](docs/KNOWN_ISSUES.md) ·
-> English: [README_EN.md](README_EN.md)
-
-<p align="center">
-  <img src="Doc/Main.png" alt="主界面" width="800" />
+  <strong>机械革命蛟龙 16 Pro（2023）硬件控制中心</strong><br>
+  查看 CPU 和 GPU 的温度与负载，切换性能模式，分别设置两路风扇的调速曲线。
 </p>
 
 <p align="center">
-  <a href="https://qm.qq.com/q/4ase4LoAJi">
-    <img src="https://img.shields.io/badge/QQ%20群-蛟龙工具箱问题反馈-EB1923?logo=tencentqq&logoColor=white" alt="QQ Group">
-  </a>
-  <img src="https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet" alt=".NET">
-  <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
+  <a href="https://github.com/Piracola/LongCore/releases">下载安装包</a> ·
+  <a href="docs/SUPPORTED_HARDWARE.md">支持机型</a> ·
+  <a href="docs/KNOWN_ISSUES.md">已知问题</a> ·
+  <a href="https://qm.qq.com/q/4ase4LoAJi">QQ 群反馈</a> ·
+  <a href="README_EN.md">English</a>
 </p>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+    <img src="docs/screenshots/overview-light.png" alt="LongCore 概览，左侧为 CPU 风扇，右侧为 GPU 风扇，中间显示温度，下方显示最近两分钟的温度变化">
+  </picture>
+  <br><sub>截图使用模拟数据，参数仅作演示。若安装包的界面较旧，可<a href="#从源码构建">从源码构建当前版本</a>。</sub>
+</p>
 
-## 功能
+## 安装与首次启动
 
-### CPU
+目前仅实测过搭载 **Ryzen 9 7945HX 和 RTX 4060 Laptop** 的蛟龙 16 Pro（2023，主板型号 MRID6）。LongCore 会直接修改硬件参数，设置不当可能导致过热、死机或硬件损坏。使用前请核对[机型与 BIOS](docs/SUPPORTED_HARDWARE.md)，阅读[免责声明](docs/DISCLAIMER.md)。
 
-- **功率控制** — 短时功率 (SPL) / 长时功率 (SPP) 调节
-- **温度墙** — 60°C ~ 105°C 可设
-- **睿频开关** — 通过 `powercfg` 修改电源计划
-- **最大频率限制** — 支持 AC / DC 分别设定
-- **实时监控** — 温度、使用率、频率、电压
+在 **Windows 10/11 x64** 上，从 [Releases](https://github.com/Piracola/LongCore/releases) 下载 `LongCore-版本号-setup.exe`，按提示授予管理员权限。运行需要 .NET 10 桌面运行时和 Microsoft Edge WebView2 运行时。关闭窗口后，LongCore 会留在系统托盘。双击图标可重新打开，右键选择「退出」可结束程序。
 
-### GPU
+打开「概览」查看风扇转速和温度历史，蓝色代表 CPU，橙色代表 GPU。选择**办公、游戏或狂飙**后，在右上角查看「固件档位」确认结果。「自定义」会应用 CPU 页保存的功耗参数。如果全核曲线偏移（CO）不为零，也会一并应用。
 
-- **显卡模式切换** — 混合输出 / 独显直连
-- **核心频率锁定** — 锁定指定频率，支持范围检测
-- **显存频率锁定** — 同上
-- **功耗限制** — mW 级精度调节
-- **解锁 DB** — 通过 NVPCF 驱动解锁 GPU 功率上限
-- **实时监控** — 使用率、显存占用、核心/显存频率、温度、风扇转速
+## 调整风扇转速
 
-### Ryzen SMU（高级 CPU 调校）
+三个固件档位都能使用风扇曲线，无需先选「自定义」。在「概览」点「编辑风扇曲线」，选「CPU 曲线」或「GPU 曲线」。横轴是温度，纵轴是目标转速。拖动节点调整转速，选中节点后按回车可输入具体数值。修改会自动保存。
 
-- **功耗限制** — STAPM / Fast PPT / Slow PPT / PPT
-- **电流限制** — VRM / TDC / EDC
-- **温度限制** — MP1 / RSMU
-- **PBO** — Scalar / OC Clock / Per-Core OC Clock
-- **Curve Optimizer** — 全核 / 分核，正压 / 降压
-- 自动检测 CPU 家族（Dragon Range / FP7 / FP8 / Strix / FP6）
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/fan-curve-dark.png">
+    <img src="docs/screenshots/fan-curve-light.png" alt="风扇曲线页已选中 CPU 曲线，右侧的应用内曲线和噪音封顶均已关闭，当前由 EC 自动温控">
+  </picture>
+</p>
 
-### 风扇
+图中显示「EC 自动温控」，风扇仍由电脑内置的控制器（EC）管理。开启**应用内曲线**后，LongCore 会按曲线调速。风扇在升温时迅速提速，降温后逐步减速，减少转速波动。
 
-- 手动固定转速（原「手动控制」档位）已于 2026-10-06 移除 —— 风扇由应用内曲线 / EC 固件温控 / 固件三档管理
-- **高级自动风扇** — 温度驱动的智能调速：
-  - 双跟踪器：升温走快跟踪器（安全优先，升速目标按它查曲线），回落后按慢跟踪器决定降速目标
-    （噪音优先）—— 单一跟踪值无法同时满足"升温跟得上"和"回落后多保持"
-  - 温度不灵敏带（默认 5℃）：温度小幅起伏时不改写硬件，且与曲线陡峭程度无关
-  - 不对称转速斜坡：升温不设限、降温每秒最多退一格（一旦进入降速段就退到曲线值，不再重等门槛）
-  - 曲线/档位改完当拍生效，不必等温度变化；转速长期高出曲线 800 RPM 达 60 秒也会放开降速
-  - 可选双风扇合并（同转速同音高，消除两风扇转速差产生的拍频调制）
-  - 三项均可在设置页调整：`Fan.TempAttackS` / `TempReleaseS` / `TempHysteresisC`
-- **风扇曲线编辑器** — 可视化编辑温度-转速曲线
-- **噪音封顶** — 限制两路风扇最高转速并设 EC 温度墙；可记住设定，开启「启动时自动应用」后在 LongCore 启动时恢复（需另行开启系统开机自启）
-- **开机自启恢复** — 启动时自动恢复风扇策略
+**噪音封顶**会启用应用内曲线和自定义功耗，限制两路风扇的最高转速。CPU 达到温度上限时会降频，游戏帧率可能下降。切回办公、游戏或狂飙会关闭本次封顶。若开启了「启动时自动应用」，下次启动 LongCore 时会恢复封顶。
 
-> **与 EC 固件的关系（重要）**：固件三档（办公 / 游戏 / 狂飙）下，EC 自带温控表在低负载区把转速
-> 压得极低、临近温度墙（默认 95℃）才跳变，表现为"平时很静、到墙才猛拉"，其形状无法在软件层改变。
-> **应用内曲线接管在三档下同样生效**，因此开关位于风扇曲线页，不要求先切到「自定义」档位。
-> 接管后 `0xB20` 手动掩码会置位，EC 自身温控被绕开，兜底改为 `ThermalWatchdog`（98℃/10s 强制拉满）
-> 与 `EcGuard`（进程崩溃后下次启动恢复 EC 自动模式）。关掉曲线开关，或在风扇曲线页点「交还 EC 固件温控」即交还 EC。
+**恢复默认曲线**只重置 CPU 和 GPU 两条曲线。要让电脑重新管理风扇，请点**交还 EC 温控**并确认。这会停止应用内曲线、关闭噪音封顶，并取消封顶的「启动时自动应用」。
 
-### 日志
+## 核对设置是否生效
 
-- **可调项**（设置页修改，保存即生效）：日志详细程度、是否记录读取明细、写入间隔。
-  警告和错误始终立即保存，不受写入间隔影响。
-- **默认更安静**：默认只记录温度调节、保护动作和错误，不再记录每一次硬件读数，
-  日志体积约为原来的百分之一。需要在论坛或群里反馈问题时，可临时切到「详细」。
+在「概览」打开**功能明细与还原**，点击「重新读取」，勾选「只看需核对项」。下图中，CPU 最大频率设为 5000 MHz，系统读回的上限仍是 5400 MHz，因此标为「设置与实测不一致」。
 
-### 键盘灯效
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/feature-details-dark.png">
+    <img src="docs/screenshots/feature-details-light.png" alt="功能明细按 CPU 筛选，最大频率和睿频限制两项需要核对，批量还原按钮仍显示 4 项">
+  </picture>
+</p>
 
-键盘 RGB 灯效（颜色 / 亮度 / 灯效模式）**不由 LongCore 控制**，请用厂商自带的灯效软件或键盘固件快捷键。
-2026-10-06 起本软件已删除键盘颜色/亮度功能，也不再提供开机自动渐变。
+「已保存」表示 LongCore 记住了设置。「生效未确认」表示命令已被接受，但还无法确认硬件是否采用了新值。实测值为「—」时，表示没有可用读数。
 
-### 环境光
+要撤销某一项，点该行的「还原」。**筛选只改变显示内容**。上图只列出两项，「批量还原」仍会处理四项。确认前请检查还原清单和跳过原因。
 
-- Logo 灯开关控制
+## 其他设置
 
----
+| 页面截图 | 可调整的设置 | 如何应用 |
+| --- | --- | --- |
+| [CPU](docs/screenshots/cpu-light.png) | 长时功耗（SPL）、短时功耗（SPPT）、温度上限和最大频率 | 点「应用 CPU 设置」启用自定义功耗。选「跟随固件档位」可退出 |
+| [GPU](docs/screenshots/gpu-dark.png) | 核心频率和显存频率 | 点「应用 GPU 设置」后查看实时读数。用「解除锁频」取消限制 |
+| [SMU](docs/screenshots/smu-light.png) | Ryzen 全核或逐核曲线偏移，以及温度、功耗和电流上限 | 先在「系统」的「外观与硬件」中点「打开 PawnIO 官网」。安装驱动并重启 LongCore 后，按组应用参数 |
+| [系统](docs/screenshots/settings-dark.png) | 主题（白色、深灰、跟随系统）、顶盖 Logo 灯、独显直连、Fn 切档和 Windows 电源计划联动 | 独显直连开关显示请求的模式，重启电脑后生效 |
 
-## 使用说明
+在「系统」的**启动与自动应用**中，「开机自启」决定登录 Windows 时是否运行 LongCore。可分别选择启动时应用风扇曲线、CPU 参数、GPU 锁频和全核曲线偏移。
 
-1. 从 [Releases](../../releases) 下载最新安装包
-2. 运行安装程序（Inno Setup）
-3. 启动后会在系统托盘显示图标，右键可显示主界面或退出
-4. 在设置页可配置开机自启和启动最小化
+在**风扇与过温保护**中可调整风扇响应速度。过温保护触发时，LongCore 会暂时关闭睿频，风扇仍按原策略运行。使用自定义功耗时，若 CPU 温度上限高于保护恢复温度，LongCore 还会把上限临时降到恢复温度。
 
-> **注意：** 修改硬件参数有一定风险，请确保理解各项设置的含义后再操作。使用前建议备份当前配置。
+排查问题时，可在「系统」的「日志」中把记录级别调到「详细」，再开启「记录硬件读数」。逐次记录会显著增大日志，排查后请关闭。
 
----
+## 从源码构建
 
-## 开发
+在 Windows x64 上安装 .NET 10 SDK 和 [项目指定的 Node.js 版本](JiaoLongControl/Client/.nvmrc)，然后在仓库根目录用 PowerShell 运行以下命令。
 
-```bash
-# 前端开发（需要 Node.js 24.15+，见 Client/.nvmrc）
-cd JiaoLongControl/Client
-npm install
-npm run dev
-
-# 后端构建（需要 .NET 10 SDK）
-dotnet build JiaoLongControl/JiaoLongControl.csproj
-
-# 发布
-dotnet publish JiaoLongControl/JiaoLongControl.csproj -c Release
+```powershell
+.\build.ps1 -Full       # 构建前端、发布桌面应用并运行协议测试
+.\build.ps1 -Installer  # 可选，用已有构建产物打包，需 Inno Setup 6
 ```
 
-前端开发时 Vite dev server 运行在 `localhost:5173`，后端 WebView2 在开发模式下指向该地址。
+程序位于 `bin\publish\LongCore.exe`，安装包位于 `installer\Output\`。开发 Vue 前端时，在 [`JiaoLongControl/Client`](JiaoLongControl/Client/) 目录运行 `npm ci` 和 `npm run dev`。硬件读写由 [WPF 宿主](JiaoLongControl/Server/)通过 WebView2 提供。
 
-> **前端命令的工作目录是 `JiaoLongControl/Client`**（仓库根没有 `package.json`）。
-> 完整开发约定见 [AGENTS.md](AGENTS.md)。
+[开发约定](AGENTS.md) · [界面规范](DESIGN.md) · [硬件协议与实测记录](research/docs/00_索引.md)
 
----
-
-## 仓库结构
-
-本仓库是**单一 git 根**，应用本体与研究层同仓：
-
-| 路径                              | 内容                                                   |
-| --------------------------------- | ------------------------------------------------------ |
-| `JiaoLongControl/Client/`         | Vue 3 前端（Vite + Arco + ECharts + Pinia）            |
-| `JiaoLongControl/Server/`         | .NET WPF 宿主（WebView2 Bridge / WMI / EC / SMU）      |
-| `installer/`                      | Inno Setup 打包脚本                                    |
-| [`research/`](research/README.md) | **协议研究层**：逆向成果、实测数据、上游审计、决策记录 |
-
-研究层原为独立仓库，2026-09 并入本仓，**历史完整保留**。文档入口：[`research/docs/00_索引.md`](research/docs/00_索引.md)。
-
----
-
-## 许可证
-
-[MIT](LICENSE.md) © 2025 GaoXanSheng
-
----
-
-<p align="center">
-  <sub>使用风险自负 · 非官方工具 · 与机械革命/清华同方无关联</sub>
-</p>
+LongCore 是 [JiaolongControl](https://github.com/GaoXanSheng/JiaolongControl) 的独立社区分支，从 0.1.0 起独立发布，与机械革命无隶属关系。源码采用 [MIT 许可证](LICENSE.md)（© 2025 GaoXanSheng），第三方驱动及二进制文件归各自权利人所有。
