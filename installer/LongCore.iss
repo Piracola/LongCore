@@ -1,11 +1,11 @@
 ; ============================================================
-; LongCore 0.1.0 — Inno Setup 6 安装器脚本
+; LongCore — Inno Setup 安装器脚本
 ; 消费 bin\publish\(由 installer\build-installer.cmd 产出)
 ; 编译: iscc installer\LongCore.iss
 ; ============================================================
 
 #define MyAppName "LongCore"
-#define MyAppVersion "0.1.4"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "Piracola"
 #define MyAppExeName "LongCore.exe"
 #define MyAppId "{{D4A7C921-6B3E-4F8A-9C1D-2E5B7A8F0C63}"
@@ -14,6 +14,7 @@
 AppId={#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\LongCore
 DefaultGroupName=LongCore
@@ -32,7 +33,8 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 OutputDir=Output
-OutputBaseFilename=LongCore-{#MyAppVersion}-setup
+; 已发布的 LongCore 更新器通过 _Setup.exe 后缀识别安装包。
+OutputBaseFilename=LongCore-{#MyAppVersion}_Setup
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 

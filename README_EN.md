@@ -27,7 +27,7 @@
 
 The only tested configuration is the **Jiaolong 16 Pro with an MRID6 board, Ryzen 9 7945HX and RTX 4060 Laptop GPU**. LongCore writes directly to hardware. Incorrect settings can cause overheating, crashes or hardware damage. Check your [model and BIOS](docs/SUPPORTED_HARDWARE.md) and read the [disclaimer](docs/DISCLAIMER.md) before use.
 
-On **Windows 10 or 11 x64**, download `LongCore-<version>-setup.exe` from [Releases](https://github.com/Piracola/LongCore/releases) and approve the administrator prompt. LongCore requires the .NET 10 Desktop Runtime and Microsoft Edge WebView2 Runtime. Closing the window leaves LongCore in the system tray. Double-click the tray icon to reopen it or right-click and choose **退出** to quit.
+On **Windows 10 or 11 x64**, download `LongCore-<version>_Setup.exe` from [Releases](https://github.com/Piracola/LongCore/releases) and approve the administrator prompt. LongCore requires the .NET 10 Desktop Runtime and Microsoft Edge WebView2 Runtime. Closing the window leaves LongCore in the system tray. Double-click the tray icon to reopen it or right-click and choose **退出** to quit.
 
 Start on **Overview (概览)**. Blue marks the CPU and orange marks the GPU. Choose Office (办公), Gaming (游戏) or Beast (狂飙), then check the firmware mode (固件档位) at the top right. Custom (自定义) applies the power settings saved on the CPU page, including any nonzero all-core Curve Optimizer offset.
 

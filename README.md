@@ -27,7 +27,7 @@
 
 目前仅实测过搭载 **Ryzen 9 7945HX 和 RTX 4060 Laptop** 的蛟龙 16 Pro（2023，主板型号 MRID6）。LongCore 会直接修改硬件参数，设置不当可能导致过热、死机或硬件损坏。使用前请核对[机型与 BIOS](docs/SUPPORTED_HARDWARE.md)，阅读[免责声明](docs/DISCLAIMER.md)。
 
-在 **Windows 10/11 x64** 上，从 [Releases](https://github.com/Piracola/LongCore/releases) 下载 `LongCore-版本号-setup.exe`，按提示授予管理员权限。运行需要 .NET 10 桌面运行时和 Microsoft Edge WebView2 运行时。关闭窗口后，LongCore 会留在系统托盘。双击图标可重新打开，右键选择「退出」可结束程序。
+在 **Windows 10/11 x64** 上，从 [Releases](https://github.com/Piracola/LongCore/releases) 下载 `LongCore-版本号_Setup.exe`，按提示授予管理员权限。运行需要 .NET 10 桌面运行时和 Microsoft Edge WebView2 运行时。关闭窗口后，LongCore 会留在系统托盘。双击图标可重新打开，右键选择「退出」可结束程序。
 
 打开「概览」查看风扇转速和温度历史，蓝色代表 CPU，橙色代表 GPU。选择**办公、游戏或狂飙**后，在右上角查看「固件档位」确认结果。「自定义」会应用 CPU 页保存的功耗参数。如果全核曲线偏移（CO）不为零，也会一并应用。
 

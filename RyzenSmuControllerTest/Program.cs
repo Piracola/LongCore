@@ -248,10 +248,9 @@ return exitCode;
 //  Command runner
 // ================================================================
 
-const uint SviBase = 0x0005A000;
-
 static void DumpSviTelemetry(RyzenSmuController ctrl)
 {
+    const uint SviBase = 0x0005A000;
     Log(">>> 读取 SMN SVI 遥测寄存器 ...");
     try
     {

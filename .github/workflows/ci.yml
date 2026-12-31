@@ -49,13 +49,13 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # AGENTS.md 的「0 警告」门禁：CI 上是全新 runner，等价全量构建
+      # 主程序和 SMU 探针均全量编译，警告视为错误。
       - name: Build backend (Release, warnings as errors)
-        run: dotnet build JiaoLongControl/JiaoLongControl.csproj -c Release -warnaserror
+        run: dotnet build JiaoLongControl/JiaoLongControl.csproj -c Release --no-incremental -warnaserror
 
-      # SMU 探针工程（--smu-read 等真机排查入口，见 KNOWN_ISSUES 22）也要保持可编译
+      # 探针只做编译检查，CI 不访问硬件。
       - name: Build SMU probe project
-        run: dotnet build RyzenSmuControllerTest/RyzenSmuControllerTest.csproj -c Release
+        run: dotnet build RyzenSmuControllerTest/RyzenSmuControllerTest.csproj -c Release --no-incremental -warnaserror
 
       - name: Run protocol golden-sample tests
         run: dotnet run --project ProtocolCodecTest/ProtocolCodecTest.csproj -c Release
